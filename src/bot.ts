@@ -541,6 +541,7 @@ export class DiscordBot {
       } catch (error) {
         this.log('could not pass a message on', error)
         await this.unmark(item)
+        await last.reply(error instanceof Refusal ? error.message : unsure).catch(() => undefined)
       }
     }
   }
