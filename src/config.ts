@@ -1,6 +1,7 @@
 import { parse } from 'yaml'
 import { z } from 'zod'
 import type { Agent, Person } from './agent.ts'
+import { ClaudeAgent, claudeConfig } from './agents/claude.ts'
 import { customAgent, customConfig } from './agents/custom.ts'
 import { LangsmithAgent, langsmithConfig } from './agents/langsmith.ts'
 import { WarpAgent, warpConfig } from './agents/warp.ts'
@@ -34,8 +35,8 @@ const botSchema = z.strictObject({
   /** What to turn into links, such as ticket names. The key is a pattern, and the address can use its groups as $1 and $2, or all of it as $&. */
   links: z.record(z.string().min(1), z.string().startsWith('https://')).default({})
     .refine(links => Object.keys(links).every(pattern => { try { return !!new RegExp(pattern) } catch { return false } }), 'not a valid pattern'),
-  agent: z.strictObject({ langsmith: langsmithConfig.optional(), warp: warpConfig.optional(), custom: customConfig.optional() })
-    .refine(agent => Object.values(agent).filter(Boolean).length === 1, 'needs exactly one of langsmith, warp and custom'),
+  agent: z.strictObject({ claude: claudeConfig.optional(), langsmith: langsmithConfig.optional(), warp: warpConfig.optional(), custom: customConfig.optional() })
+    .refine(agent => Object.values(agent).filter(Boolean).length === 1, 'needs exactly one of claude, langsmith, warp and custom'),
 }).refine(bot => bot.owner in bot.people, { error: 'the owner has to be in people', path: ['owner'] })
   .refine(bot => Object.keys(bot.roles).every(name => !(name in bot.people)), { error: 'a role needs a name that nobody in people has', path: ['roles'] })
   .refine(bot => bot.channels.every(place => place.people?.every(name => name in bot.people || name in bot.roles) ?? true), { error: 'a channel can only name someone from people or roles', path: ['channels'] })
@@ -67,6 +68,6 @@ export async function readConfig(source: string, env: Record<string, string | un
     name, token, channels, links, decide,
     people: Object.entries(bot.people).map(([person, id]) => ({ id, name: person, owner: person === bot.owner })),
     roles: Object.entries(bot.roles).map(([role, id]) => ({ id, name: role })),
-    agent: bot.agent.langsmith ? new LangsmithAgent(bot.agent.langsmith, name) : bot.agent.warp ? new WarpAgent(bot.agent.warp) : await customAgent(bot.agent.custom!, name, folder),
+    agent: bot.agent.claude ? new ClaudeAgent(bot.agent.claude, name) : bot.agent.langsmith ? new LangsmithAgent(bot.agent.langsmith, name) : bot.agent.warp ? new WarpAgent(bot.agent.warp) : await customAgent(bot.agent.custom!, name, folder),
   })))
 }

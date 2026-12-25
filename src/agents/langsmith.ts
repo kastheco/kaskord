@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { heading, Refusal, request, signed, spaced, turns, type Agent, type Answer, type Ask, type Conversation, type Event, type Incoming, type Question } from '../agent.ts'
+import { called, heading, Refusal, request, RequestError, shown, signed, spaced, turns, type Agent, type Answer, type Ask, type Conversation, type Event, type Incoming, type Question, type Rating } from '../agent.ts'
 
 /** Any agent on a LangGraph Agent Server: LangSmith managed agents, LangSmith deployments, or your own server. */
 export const langsmithConfig = z.strictObject({
@@ -9,7 +10,11 @@ export const langsmithConfig = z.strictObject({
   api_key: z.string().min(1).optional(),
   /** For managed agents with `auth: "backend"`: the value of MDA_INGRESS_SECRET. */
   secret: z.string().min(1).optional(),
+  /** Where thumbs on its answers are saved. With an `api_key`, that key is used when this is left out. */
+  feedback: z.strictObject({ key: z.string().min(1), url: z.url().default('https://api.smith.langchain.com') }).optional(),
 })
+
+const uuid = (text: string) => createHash('sha256').update(text).digest('hex').replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*$/, '$1-$2-8$3-8$4-$5')
 
 const interruptSchema = z.object({ id: z.string().nullish(), value: z.unknown() })
 const threadSchema = z.object({
@@ -39,20 +44,14 @@ const actions = (value: unknown): Action[] | undefined => {
     return { ...action, allowed, options: ['approve', 'reject'].filter(option => allowed.includes(option)) }
   })
 }
-const show = (value: unknown) => typeof value === 'string' ? value : JSON.stringify(value, null, 2)
 /** LangChain's own wording, when an agent doesn't bring a better one. */
 const standard = 'Tool execution requires approval'
-const listed = (args: unknown) => {
-  const entries = args && typeof args === 'object' ? Object.entries(args) : []
-  return entries.every(([, value]) => ['string', 'number', 'boolean'].includes(typeof value) && String(value).length <= 200)
-    ? entries.map(([name, value]) => `\n- ${name}: ${value}`).join('') : `\n\`\`\`json\n${show(args)}\n\`\`\``
-}
 
 function questions(value: unknown): Question[] {
   const requests = actions(value)
-  if (requests) return requests.map(action => ({ text: action.description && !action.description.startsWith(standard) ? action.description : `can i use ${action.name}?${listed(action.args)}`, options: action.options }))
+  if (requests) return requests.map(action => ({ text: action.description && !action.description.startsWith(standard) ? action.description : called(action.name, action.args), options: action.options }))
   const form = formSchema.safeParse(value).data
-  return [{ text: form?.question ?? form?.message ?? show(value), options: form?.options ?? form?.choices ?? [] }]
+  return [{ text: form?.question ?? form?.message ?? shown(value), options: form?.options ?? form?.choices ?? [] }]
 }
 
 /** The value the paused agent gets back. */
@@ -92,9 +91,37 @@ export class LangsmithAgent implements Agent {
   readonly every = 3_000
   readonly settle = 1_500
   private readonly headers: Record<string, string>
+  readonly rate?: Agent['rate']
   constructor(private readonly config: z.infer<typeof langsmithConfig>, private readonly name: string) {
     // Every person shares one user id, because managed agents hide a thread from every other user. The message says who wrote it.
     this.headers = { ...(config.api_key ? { 'x-api-key': config.api_key } : {}), ...(config.secret ? { 'x-mda-ingress-secret': config.secret, 'x-mda-user-id': `kaskord:${name}` } : {}) }
+    const feedback = config.feedback ?? (config.api_key ? { key: config.api_key, url: 'https://api.smith.langchain.com' } : undefined)
+    if (feedback) this.rate = (id, message, rating) => this.save(feedback, id, message, rating)
+  }
+  /** Feedback belongs to a run, and in LangSmith a run is found by the id it has here. */
+  private async save({ key, url }: { key: string; url: string }, id: string, message: string, { from, good, gone }: Rating) {
+    // The same thumb always has the same id, so it can be taken away again without keeping a list.
+    const thumb = uuid(`${id}:${message}:${from.id}:${good}`)
+    const at = `${url.replace(/\/$/, '')}/api/v1/feedback`
+    const headers = { 'x-api-key': key }
+    if (gone) return void await request(`${at}/${thumb}`, { method: 'DELETE', headers })
+    const run = await this.origin(id, message)
+    if (run) await request(at, { method: 'POST', headers, body: { id: thumb, run_id: run, key: 'thumbs', score: good ? 1 : 0, feedback_source: { type: 'api', metadata: { kaskord: this.name, from: from.name } } } }).catch(error => {
+      // It is saved already.
+      if (!(error instanceof RequestError && error.status === 409)) throw error
+    })
+  }
+  /** The run that wrote a message: the oldest one that has it. Servers don't agree on which run comes first. */
+  private async origin(id: string, message: string): Promise<string | undefined> {
+    const runs = z.array(z.object({ run_id: z.string(), created_at: z.string() })).parse(await this.call(`/threads/${id}/runs?limit=100`)).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+    let found: string | undefined
+    for (const { run_id } of runs) {
+      const [state] = z.array(z.object({ values: z.record(z.string(), z.unknown()).nullish() })).parse(await this.call(`/threads/${id}/history`, { limit: 1, metadata: { run_id } }))
+      const has = z.array(messageSchema).catch([]).parse(state?.values?.messages).some(({ id }) => id === message)
+      if (has) found = run_id
+      else if (found) break
+    }
+    return found
   }
   private call(path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST') {
     return request(`${this.config.url.replace(/\/$/, '')}${path}`, { method, headers: this.headers, ...(body === undefined ? {} : { body }) })

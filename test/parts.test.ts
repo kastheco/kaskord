@@ -73,7 +73,7 @@ it('explains what is wrong with a config', async () => {
   await wrong(good.replace('"100000000000000002"', '100000000000000002'), 'put discord ids in quotes')
   await wrong(`${good}    roles: { mia: "100000000000000004" }\n`, 'a role needs a name that nobody in people has')
   await wrong(good.replace('url: "https://x.example"', 'assistant: a'), 'bots.a.agent.langsmith.url')
-  await wrong(good.replace(/agent: .*/, 'agent: {}'), 'needs exactly one of langsmith, warp and custom')
+  await wrong(good.replace(/agent: .*/, 'agent: {}'), 'needs exactly one of claude, langsmith, warp and custom')
   const place = async (rules: string) => (await readConfig(`${good.replace('["100000000000000002"]', `["100000000000000002", { id: "100000000000000005", ${rules} }]`)}    roles: { crew: "100000000000000004" }\n`, { T: 'x' }))[0]!.channels
   expect(await place('inside_threads: true, open_in: "100000000000000002", people: [crew]')).toEqual([
     { id: '100000000000000002', inside_threads: false, hear_bots: false, decide: false },

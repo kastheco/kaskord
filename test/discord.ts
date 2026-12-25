@@ -18,6 +18,11 @@ export class FakeDiscord {
   commands: Any[] = []
   requests: string[] = []
   refuse = false
+  /** The app behind the bot, and the servers it is in. */
+  app: Any = { id: me, flags: 0, owner: { id: '200000000000000001', username: 'mia' } }
+  guilds: Any[] = [{ id: guild, name: 'team' }]
+  /** Channels the bot can't look into. */
+  readonly closed = new Set<string>()
   private sockets = new Set<WebSocket>()
   private seq = 0
   private last = BigInt(Date.now() - 1420070400000) << 22n
@@ -68,6 +73,10 @@ export class FakeDiscord {
     this.channels.set(thread.id, thread); this.dispatch('THREAD_CREATE', { ...thread, newly_created: true })
     return thread.id as string
   }
+  /** Someone puts an emoji on a message, or takes it away. */
+  emote(user: Any, message: Any, name: string, gone = false) {
+    this.dispatch(`MESSAGE_REACTION_${gone ? 'REMOVE' : 'ADD'}`, { user_id: user.id, channel_id: message.channel_id, message_id: message.id, guild_id: guild, emoji: { id: null, name }, burst: false, type: 0, ...(gone ? {} : { member: { user, ...this.member(user) } }) })
+  }
   drop(thread: string) { const gone = this.channels.get(thread)!; this.channels.delete(thread); this.dispatch('THREAD_DELETE', { id: gone.id, guild_id: guild, parent_id: gone.parent_id, type: 11 }) }
   say(author: Any, where: string, content: string, extra: Any = {}) {
     const message = this.save(where, { content, author, ...extra })
@@ -111,6 +120,15 @@ export class FakeDiscord {
     const at = (pattern: RegExp, method = 'GET') => req.method === method ? path.match(pattern) : null
     let m: RegExpMatchArray | null
     if (at(/^\/gateway\/bot$/)) return send({ url: this.wsUrl, shards: 1, session_start_limit: { total: 1000, remaining: 1000, reset_after: 0, max_concurrency: 1 } })
+    if (path.startsWith('/applications/@me') || path.startsWith('/users/@me')) {
+      if (req.headers.authorization !== 'Bot good-token') return send({ message: '401: Unauthorized', code: 0 }, 401)
+      if (at(/^\/applications\/@me$/, 'PATCH')) this.app.flags = body.flags
+      return send(path === '/applications/@me' ? this.app : path === '/users/@me' ? this.user(me, 'Builder Bot', true) : this.guilds)
+    }
+    if (at(/^\/guilds\/\d+\/channels$/)) return send([...this.channels.values()])
+    if ((m = at(/^\/users\/(\d+)$/))) return send(this.user(m[1]!, 'x'))
+    if ((m = at(/^\/guilds\/\d+\/members\/(\d+)$/))) return send({ user: this.user(m[1]!, 'x'), ...this.member({ id: m[1]! }) })
+    if ((m = at(/^\/channels\/(\d+)\/messages$/)) && this.closed.has(m[1]!)) return send({ message: 'Missing Access', code: 50001 }, 403)
     if (at(/^\/applications\/\d+\/guilds\/\d+\/commands$/, 'PUT')) { this.commands = body as Any[]; return send(this.commands.map(command => ({ id: this.id(), application_id: me, version: '1', default_member_permissions: null, ...command }))) }
     if ((m = at(/^\/channels\/(\d+)$/))) return this.channels.has(m[1]!) ? send(this.channels.get(m[1]!)) : send({ message: 'Unknown Channel', code: 10003 }, 404)
     if (at(/^\/guilds\/\d+\/threads\/active$/)) return send({ threads: this.threads, members: [] })

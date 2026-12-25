@@ -4,7 +4,7 @@ everything the [front page](../README.md) leaves out.
 
 **set it up:** [run it](#run-it) · [the config](#the-config) · [who can do what](#who-can-do-what) · [names into links](#turn-names-into-links)<br>
 **use it:** [ask](#ask) · [answer](#answer) · [stop](#stop) · [what pings](#what-pings) · [what it looks like](#what-it-looks-like)<br>
-**connect it:** [langsmith](#langsmith) · [warp](#warp) · [something else](#connect-something-else)<br>
+**connect it:** [langsmith](#langsmith) · [warp](#warp) · [claude (alpha)](#claude-alpha) · [something else](#connect-something-else)<br>
 **good to know:** [limits](#limits) · [when it won't start](#when-it-wont-start) · [work on it](#work-on-it)
 
 <p align="center"><img src="assets/cord.svg" alt="" width="100%"></p>
@@ -43,7 +43,7 @@ all your bots live in one file. [the example](../kaskord.example.yaml) has one f
 | `roles` | everyone with one of these discord roles can use it, too: a name you pick, and the role's id. optional |
 | `owner` | one of those people. gets pinged for every question |
 | `links` | [names that turn into links](#turn-names-into-links). optional |
-| `agent` | [`langsmith`](#langsmith), [`warp`](#warp) or [`custom`](#connect-something-else) |
+| `agent` | [`langsmith`](#langsmith), [`warp`](#warp), [`claude`](#claude-alpha) or [`custom`](#connect-something-else) |
 
 next to `bots`, [`decide`](#when-people-talk-to-each-other) says which model decides about messages without a tag. optional.
 
@@ -280,6 +280,18 @@ to the agent, everyone in discord is then one user, `kaskord:<bot name>`. manage
 - typing something instead rejects, with your words as the reason. if the agent takes `respond` but not `reject`, your words become the tool's result.
 - by default it asks "can i use refund?" and lists the arguments. set a `description` on the tool in `interruptOn` to word it yourself.
 
+### thumbs
+
+react to an answer with 👍 or 👎, and it's saved in langsmith as feedback on the run that wrote it, under the key `thumbs`, with 1 or 0 and who it was. take the thumb away, and the feedback goes, too. the agent doesn't hear about any of it.
+
+with an `api_key`, it just works. with a `secret`, or in another region, say where to save it:
+
+```yaml
+    feedback:
+      key: ${LANGSMITH_API_KEY}
+      url: https://eu.api.smith.langchain.com    # leave it out for the us
+```
+
 ### your own questions
 
 ```js
@@ -328,6 +340,36 @@ agent:
 
 **what you see.** the first thing said in a thread links to the run in warp. questions, reviews and blocked work from the factory's inbox get a thread, wherever the work started. when the factory wakes up for its own reasons, such as a finished check, you only hear about it if someone's needed or the work is done.
 
+## claude (alpha)
+
+for [claude managed agents](https://platform.claude.com/docs/en/managed-agents/overview). it follows anthropic's docs and is tested against a stand-in, not yet against the real thing.
+
+```yaml
+agent:
+  claude:
+    agent: agent_...
+    environment: env_...
+    key: ${ANTHROPIC_API_KEY}
+    vaults: [vlt_...]                 # optional. logins for its mcp servers
+    workspace: wrkspc_...             # optional. only for the link to a session, when the key isn't from the default workspace
+```
+
+**approvals.** a tool with the `always_ask` policy asks here first, with **approve** and **reject**. typing something instead rejects, with your words as the reason.
+
+**questions.** give the agent a custom tool whose input has a `question`, and `options` if you like. its calls become questions in the thread, and the answer is the tool's result. calls to your other custom tools are left to the program that runs them.
+
+**work that starts elsewhere.** put `kaskord: "<bot name>"` in a session's metadata. when that session needs a person, it gets a thread. sessions older than a week are left alone.
+
+### try it with your key
+
+```bash
+git clone https://github.com/kastheco/kaskord && cd kaskord
+corepack enable && pnpm install
+ANTHROPIC_API_KEY=sk-ant-... pnpm test:claude
+```
+
+no discord needed. it makes a small agent on `claude-haiku-5-5` (`KASKORD_TEST_MODEL` picks another), has eight short conversations with it, says what they cost, and cleans up. if something fails, it prints what happened, without your key, so it can go straight into [an issue](https://github.com/kastheco/kaskord/issues).
+
 ## connect something else
 
 any agent you can call from javascript works. put it in a file and name it in the config:
@@ -365,6 +407,7 @@ two rules for ids: they fit in 40 characters, and if `read` gives a `page`, its 
 - `MakeAgent` is the type of the function you export. on node 22.18 or newer, the file can be typescript.
 - `turns` sorts a transcript into answers and thinking.
 - `signed` adds who wrote a message, and `request` calls an api and repeats reads that fail.
+- add a `rate` function, and it hears about 👍 and 👎 on its answers.
 - throw a `Refusal` to show its text in discord. other errors only go to the log.
 
 <p align="center"><img src="assets/cord.svg" alt="" width="100%"></p>
@@ -378,7 +421,7 @@ two rules for ids: they fit in 40 characters, and if `read` gives a `page`, its 
 | approving with changes | not yet. reject, and say what to change |
 | more than five questions at once | one text field for all of them. more than five approvals at once can't be answered from discord |
 | more than 25 options | listed in the message, and you type the answer |
-| speed | it looks for news every 3 seconds for langsmith and 5 for warp, and less often once work runs longer than five minutes |
+| speed | it looks for news every 3 seconds for langsmith and claude and 5 for warp, and less often once work runs longer than five minutes |
 
 ## when it won't start
 
@@ -400,6 +443,6 @@ pnpm install
 pnpm test
 ```
 
-the tests run the real discord.js against a small fake discord, and the langsmith side against a real local agent server. no accounts or keys needed.
+the tests run the real discord.js against a small fake discord, and the langsmith side against a real local agent server. no accounts or keys needed. only [`pnpm test:claude`](#try-it-with-your-key) wants one.
 
 `pnpm dev` runs it from the source. `pnpm typecheck` checks the types. pull requests are welcome.

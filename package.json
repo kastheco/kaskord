@@ -13,6 +13,7 @@
   "keywords": [
     "discord",
     "agents",
+    "claude",
     "langsmith",
     "langgraph",
     "warp",
@@ -39,6 +40,7 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:claude": "vitest run --config vitest.live.config.ts",
     "dev": "tsx src/main.ts",
     "prepack": "pnpm build"
   },

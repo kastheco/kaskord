@@ -1,9 +1,9 @@
-import { ActivityType, ApplicationCommandType, Client, DiscordAPIError, Events, GatewayIntentBits, MessageFlags, PermissionFlagsBits, PermissionsBitField, RESTJSONErrorCodes, SnowflakeUtil, type ClientOptions, type GuildMember, type GuildTextBasedChannel, type Interaction, type Message as DiscordMessage, type TextChannel, type ThreadChannel, type User } from 'discord.js'
+import { ActivityType, ApplicationCommandType, Client, DiscordAPIError, Events, GatewayIntentBits, MessageFlags, Partials, PermissionFlagsBits, PermissionsBitField, RESTJSONErrorCodes, SnowflakeUtil, type ClientOptions, type GuildMember, type GuildTextBasedChannel, type Interaction, type Message as DiscordMessage, type MessageReaction, type PartialMessageReaction, type PartialUser, type TextChannel, type ThreadChannel, type User } from 'discord.js'
 import { Refusal, RequestError, said, type Ask, type Conversation, type Image, type Incoming, type Person, type Reply, type Status, type Thought } from './agent.ts'
 import type { Bot, Place } from './config.ts'
 import type { Decider, Said } from './decide.ts'
 import { clip, fromDiscord, lasted, oneLine, pieces, toDiscord, wordless, type Format } from './format.ts'
-import { askKey, askMessage, caughtUp, controls, formModal, hash, pack, settled, textModal, thinkingId, thinkingNow, thoughtFor, trail, unpack, withoutPage, withPage, type Part } from './render.ts'
+import { answerIn, askKey, askMessage, caughtUp, controls, formModal, hash, pack, settled, textModal, thinkingId, thinkingNow, thoughtFor, trail, unpack, withoutPage, withPage, type Part } from './render.ts'
 
 type Posted = { message: string; parts: Part[]; ask?: Ask; closed: boolean }
 type Tracked = {
@@ -24,7 +24,7 @@ const reactions: Record<Status, string> = { working: '👀', waiting: '❓', don
 const unsure = "i can't tell if that arrived. check before you try again."
 const offline = 'i lost my connection. try that again in a minute.'
 const stops = /(?:^|\n)stop[.!]?$/i
-const permissions = new PermissionsBitField([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.SendMessagesInThreads, PermissionFlagsBits.CreatePublicThreads, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AddReactions])
+export const permissions = new PermissionsBitField([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.SendMessagesInThreads, PermissionFlagsBits.CreatePublicThreads, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AddReactions])
 
 /** One discord bot, speaking for one agent. */
 export class DiscordBot {
@@ -48,7 +48,11 @@ export class DiscordBot {
   private stopped = false
   private timer?: NodeJS.Timeout
   constructor(private readonly bot: Bot, options: Partial<ClientOptions> = {}) {
-    this.client = new Client({ ...options, intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent], allowedMentions: { parse: [] } })
+    this.client = new Client({
+      ...options, allowedMentions: { parse: [] }, intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, ...(bot.agent.rate ? [GatewayIntentBits.GuildMessageReactions] : [])],
+      // Without these, discord.js says nothing about a thumb on a message from before the last start.
+      ...(bot.agent.rate ? { partials: [Partials.Message, Partials.Reaction, Partials.User] } : {}),
+    })
     this.format = toDiscord(() => this.everyone, bot.links)
   }
   private log(what: string, error?: unknown) { console.error(`[${this.bot.name}] ${what}${error ? `: ${error instanceof Error ? error.message : String(error)}` : ''}`) }
@@ -56,6 +60,10 @@ export class DiscordBot {
   async start() {
     this.client.on(Events.MessageCreate, message => void this.message(message).catch(error => this.log('could not handle a message', error)))
     this.client.on(Events.InteractionCreate, interaction => void this.interaction(interaction).catch(error => this.log('could not handle a click', error)))
+    if (this.bot.agent.rate) {
+      const thumb = (gone: boolean) => (reaction: MessageReaction | PartialMessageReaction, user: User | PartialUser) => void this.thumb(reaction, user, gone).catch(error => this.log('could not save a thumb', error))
+      this.client.on(Events.MessageReactionAdd, thumb(false)).on(Events.MessageReactionRemove, thumb(true))
+    }
     this.client.on(Events.ThreadDelete, thread => { this.missing.delete(thread.id); const item = this.tracked.get(thread.id); if (item) { this.dismissed.add(item.id); this.tracked.delete(thread.id) } })
     this.client.on(Events.Error, error => this.log('discord error', error))
     const ready = new Promise<void>(resolve => { this.client.once(Events.ClientReady, () => resolve()) })
@@ -432,6 +440,19 @@ export class DiscordBot {
   }
   private words(message: DiscordMessage, max: number): Said {
     return { from: this.mine(message) ? `${this.bot.name} (bot)` : `${this.called(message.author)}${message.author.bot ? ' (bot)' : ''}`, text: clip(withoutPage(this.clean(message)), max) }
+  }
+
+  /** A thumb on an answer is for whoever works on the agent. The agent itself doesn't hear about it. */
+  private async thumb(reaction: MessageReaction | PartialMessageReaction, user: User | PartialUser, gone: boolean) {
+    const good = reaction.emoji.name?.startsWith('👍')
+    if ((!good && !reaction.emoji.name?.startsWith('👎')) || user.id === this.client.user!.id) return
+    const message = await reaction.message.fetch()
+    if (!this.mine(message) || !message.inGuild() || !message.channel.isThread()) return
+    const thread = message.channel as ThreadChannel
+    const from = this.person(await user.fetch(), await message.guild.members.fetch(user.id).catch(() => null), this.bot.channels.find(({ id }) => id === thread.parentId))
+    const item = from && await this.recover(thread)
+    const answer = item && answerIn((await this.read(item.id)).messages, message.content)
+    if (answer) await this.bot.agent.rate!(item.id, answer.id, { from, good: !!good, gone })
   }
 
   /** What the same person asked here a moment ago. Without a tag, a second message is more of the same. */

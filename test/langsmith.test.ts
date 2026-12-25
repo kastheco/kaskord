@@ -1,5 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { rm } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DiscordBot } from '../src/bot.ts'
 import { readConfig } from '../src/config.ts'
@@ -273,4 +275,43 @@ it('lists what is waiting for someone', async () => {
   discord.command(ben, 'helper')
   await until('the list', () => discord.private.find(message => message.content?.includes('**waiting for you**') && message.content.includes(thread)))
   expect(discord.commands.map(command => command.name)).toEqual(['helper'])
+})
+
+it('saves a thumb on an answer in langsmith, for the run that wrote it, and takes it back', async () => {
+  const calls: { method: string; path: string; body: any }[] = []
+  const store = createServer(async (req, res) => {
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    if (req.headers['x-api-key'] === 'feedback-key') calls.push({ method: req.method!, path: req.url!, body: raw && JSON.parse(raw) })
+    res.writeHead(200).end('{}')
+  })
+  await new Promise<void>(resolve => store.listen(0, '127.0.0.1', resolve))
+  const relaunch = async () => {
+    await bot.stop()
+    const source = config('agent').replace('assistant: agent', `assistant: agent, feedback: { key: feedback-key, url: "http://127.0.0.1:${(store.address() as AddressInfo).port}" }`)
+    bot = new DiscordBot((await readConfig(source, { TOKEN: 'x' }))[0]!, { rest: { api: discord.api } })
+    await bot.start()
+  }
+  await relaunch()
+  const thread = await ask('hello there')
+  const first = await find(thread, /you said: hello there/)
+  discord.say(ben, thread, 'and me')
+  const second = await find(thread, /you said: and me/)
+  // The answer was given before this start, so discord.js has never seen it.
+  await relaunch()
+  discord.emote(stranger, second, '👎')
+  discord.emote(ben, second, '🎉')
+  discord.emote(ben, first, '👍🏽')
+  const good = await until('the thumb', () => calls[0])
+  const [found] = await fetch(`${url}/threads/search`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ metadata: { discord: `https://discord.com/channels/${guild}/${channel}/${thread}` } }) }).then(response => response.json()) as any[]
+  const runs = (await fetch(`${url}/threads/${found.thread_id}/runs`).then(response => response.json()) as any[]).sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
+  expect(runs).toHaveLength(2)
+  expect(good).toMatchObject({ method: 'POST', path: '/api/v1/feedback', body: { run_id: runs[0].run_id, key: 'thumbs', score: 1, feedback_source: { metadata: { kaskord: 'helper', from: 'ben' } } } })
+  discord.emote(mia, second, '👎')
+  const bad = await until('the other thumb', () => calls[1])
+  expect(bad.body).toMatchObject({ run_id: runs[1].run_id, score: 0 })
+  discord.emote(ben, first, '👍🏽', true)
+  expect(await until('it is gone', () => calls[2])).toMatchObject({ method: 'DELETE', path: `/api/v1/feedback/${good.body.id}` })
+  expect(good.body.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/)
+  store.closeAllConnections(); store.close()
 })

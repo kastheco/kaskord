@@ -14,7 +14,10 @@ export interface Agent {
   find(url: string): Promise<string | undefined>
   /** Conversations that need a person and may not have started in discord. Unknown ones get their own thread. */
   waiting(): Promise<string[]>
+  /** Someone put a thumb on an answer, or took it away again. Leave this out when nobody would look at it. */
+  rate?(id: string, message: string, rating: Rating): Promise<void>
 }
+export type Rating = { from: Person; good: boolean; gone: boolean }
 
 export type Person = { id: string; name: string; owner: boolean }
 export type Image = { name: string; type: string; base64: string }
@@ -70,6 +73,14 @@ export function turns(events: Event[], state: { busy: boolean; failed: boolean }
 }
 /** pull_request_read and pullRequestRead, for people. */
 export const spaced = (name: string) => name.replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').toLowerCase()
+
+export const shown = (value: unknown) => typeof value === 'string' ? value : JSON.stringify(value, null, 2)
+/** What an agent asks before it uses a tool. */
+export function called(tool: string, input: unknown): string {
+  const entries = input && typeof input === 'object' ? Object.entries(input) : []
+  const short = entries.every(([, value]) => ['string', 'number', 'boolean'].includes(typeof value) && String(value).length <= 200)
+  return `can i use ${tool}?${short ? entries.map(([name, value]) => `\n- ${name}: ${value}`).join('') : `\n\`\`\`json\n${shown(input)}\n\`\`\``}`
+}
 
 /** Something a person has to do: answer questions, or open a link when there are none. `text` is what to say before the questions. */
 export type Ask = { id: string; text?: string; questions: Question[]; links: Link[] }
