@@ -681,12 +681,13 @@ describe('messages without a tag in a channel', () => {
     expect(asked).toHaveLength(4)
   })
 
-  it('never asks about emoji, strangers, or a message for a certain bot', async () => {
+  it('never asks about emoji, strangers, or a message for someone in particular', async () => {
     await shared()
     const post = discord.say({ ...mia, id: '200000000000000009', username: 'ideas', bot: true }, channel, 'the numbers are in')
     await quiet(discord.say(mia, channel, '👍'))
     await quiet(discord.say({ ...mia, id: '200000000000000005', username: 'eve' }, channel, 'the signup page is broken'))
     await quiet(discord.answer(mia, post, 'this is broken'))
+    await quiet(discord.say(mia, channel, `<@${ben.id}> is the signup page broken?`))
     expect(asked).toHaveLength(0)
     discord.say(mia, channel, `<@${me}> the signup page is broken`)
     await until('the run', () => warp.posts.length)

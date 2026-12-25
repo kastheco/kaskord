@@ -163,7 +163,7 @@ bots:
 
 one bot gets the message, or nobody does. that bot starts as if it was tagged, and its agent is told that nobody did. when the model isn't sure or is down, nobody gets it. a second message from the same person within five minutes joins the first, as long as the bot hasn't said anything yet.
 
-a message that tags a bot or replies to one never goes to the model. neither does one from someone who can't use the bots there. in threads a bot didn't open, it still needs a tag.
+a message that tags anyone, or replies to a bot, never goes to the model. neither does one from someone who can't use the bots there. in threads a bot didn't open, it still needs a tag.
 
 ### tune it
 

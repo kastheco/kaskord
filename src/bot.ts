@@ -421,8 +421,8 @@ export class DiscordBot {
   /** Whether this bot gets a message in the channel that nobody was tagged in. */
   private async picked(message: DiscordMessage<true>, place: Place | undefined): Promise<boolean> {
     if (!place?.untagged || !this.bot.decide || !this.clean(message) || wordless(message.content) || !this.person(message.author, message.member, place)) return false
-    // Someone who tags or answers a bot has already picked one.
-    if (message.mentions.repliedUser?.bot || message.mentions.users.some(user => user.bot)) return false
+    // Whoever is tagged was picked already, and so was a bot that gets a reply.
+    if (message.mentions.repliedUser?.bot || /<@[!&]?\d+>/.test(message.content)) return false
     return await this.bot.decide.pick(place.id, message.url, async () => ({ channel: `#${message.channel.name}`, earlier: await this.earlier(message), message: this.words(message, 2000) })) === this.bot.name
   }
   /** What was said right before, for the model that decides. */
