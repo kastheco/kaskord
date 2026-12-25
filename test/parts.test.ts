@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { signed } from '../src/agent.ts'
 import { readConfig } from '../src/config.ts'
-import { fromDiscord, pieces, toDiscord } from '../src/format.ts'
+import { fromDiscord, pieces, toDiscord, wordless } from '../src/format.ts'
 import { askMessage, caughtUp, layout } from '../src/render.ts'
 
 it('cuts long messages without breaking code blocks or losing words', () => {
@@ -47,6 +47,11 @@ it('shows what discord has no form for in another way', () => {
 
 it('gives the agent names instead of numbers', () => {
   expect(fromDiscord('<@1> and <@!2> in <#3> <:ok:4> at <t:1798155120:R>', id => id === '1' ? 'ben' : undefined, () => 'build')).toBe('@ben and <@!2> in #build :ok: at 2026-12-24T23:32:00.000Z')
+})
+
+it('knows a bare tag or emoji from words', () => {
+  for (const text of ['<@1>', '<@!1> <@&2>', '<@1> ^', '<@1>?', '👍', '👍🏽 🎉', '🇩🇪', '<:ok:4>', '@here']) expect([text, wordless(text)]).toEqual([text, true])
+  for (const text of ['<@1> yes', 'ok', '1', '1️⃣', '50%', '?', '', '👍 do it', 'да', '<@1> 40']) expect([text, wordless(text)]).toEqual([text, false])
 })
 
 it('picks a shape discord accepts for every kind of question', () => {

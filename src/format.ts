@@ -59,6 +59,12 @@ export function toDiscord(people: () => Person[], links: Record<string, string>)
   return text => link(names(shapes(hide(text)))).trim()
 }
 
+/** Only tags, emoji and punctuation: someone is called or cheered at, and nothing is said. */
+export function wordless(text: string) {
+  const rest = text.replace(/<(?:@[!&]?|a?:\w+:)\d+>|@everyone|@here/g, '')
+  return !/[\p{L}\p{N}]/u.test(rest) && (rest !== text || /\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(rest))
+}
+
 /** What someone wrote in discord, with names in place of discord's numbers. */
 export const fromDiscord = (text: string, person: (id: string) => string | undefined, channel: (id: string) => string | undefined) => text
   .replace(/<@!?(\d+)>/g, (found, id: string) => { const name = person(id); return name ? `@${name}` : found })

@@ -210,6 +210,20 @@ it('sends an answer back in words, with the suggested option first', async () =>
   await until('the answer shows', () => /\n-# ben: offers$/.test(discord.text(card)))
 })
 
+it('keeps a question open when someone only tags someone else, or sends an emoji', async () => {
+  const thread = await ask('fix the link')
+  warp.asks({ questions: [{ id: 'q1', question: 'which page?', type: 'single_select', options: ['home', 'offers'] }] })
+  warp.rests()
+  const card = await find(thread, /which page/)
+  const quiet = [discord.say(mia, thread, `<@${ben.id}>`), discord.say(ben, thread, '👀'), discord.answer(ben, card, `<@${mia.id}> ^`)]
+  await pause()
+  expect([warp.posts.length, quiet.map(message => discord.marks(message.id))]).toEqual([1, ['', '', '']])
+  expect(discord.buttons(card).some(button => button.disabled)).toBe(false)
+  discord.say(ben, thread, 'offers')
+  const post = await until('the answer', () => warp.posts[1])
+  expect(post.body.message).toContain('A: offers\n\n— ben')
+})
+
 it('collects several questions in one form and one message', async () => {
   const thread = await ask('fix the link')
   warp.asks({ questions: [

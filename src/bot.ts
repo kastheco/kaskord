@@ -1,7 +1,7 @@
 import { ActivityType, ApplicationCommandType, Client, DiscordAPIError, Events, GatewayIntentBits, MessageFlags, PermissionFlagsBits, PermissionsBitField, RESTJSONErrorCodes, SnowflakeUtil, type ClientOptions, type GuildMember, type GuildTextBasedChannel, type Interaction, type Message as DiscordMessage, type TextChannel, type ThreadChannel, type User } from 'discord.js'
 import { Refusal, RequestError, said, type Ask, type Conversation, type Image, type Incoming, type Person, type Reply, type Status, type Thought } from './agent.ts'
 import type { Bot, Place } from './config.ts'
-import { clip, fromDiscord, lasted, oneLine, pieces, toDiscord, type Format } from './format.ts'
+import { clip, fromDiscord, lasted, oneLine, pieces, toDiscord, wordless, type Format } from './format.ts'
 import { askKey, askMessage, caughtUp, controls, formModal, hash, pack, settled, textModal, thinkingId, thinkingNow, thoughtFor, trail, unpack, withoutPage, withPage, type Part } from './render.ts'
 
 type Posted = { message: string; parts: Part[]; ask?: Ask; closed: boolean }
@@ -372,6 +372,8 @@ export class DiscordBot {
   }
   private async take(message: DiscordMessage<true>, thread: ThreadChannel | undefined, place?: Place, post?: DiscordMessage) {
     const named = message.content.includes(`<@${this.client.user!.id}>`)
+    // A bare tag calls that person, and an emoji is for whoever wrote before. Neither is work, or an answer.
+    if (!named && !message.attachments.size && wordless(message.content)) return
     // Calling another bot by name is not meant for this one.
     if (!named && message.mentions.users.some(user => user.bot && user.id !== this.client.user!.id && message.content.includes(`<@${user.id}>`))) return
     // A reply to the bot is meant for it, also with the ping turned off.

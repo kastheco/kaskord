@@ -107,6 +107,8 @@ on the left is a regular expression. on the right, `$&` is the whole name, and `
 
 tag the bot in one of its channels, with what you need in the same message. it reacts with 👀, and opens a thread as soon as it has something to say. in the thread, write without a tag.
 
+a message that only tags someone else, or is only emoji, is for people. the bot leaves it alone, and an open question stays open.
+
 to add something before the thread is there, reply to your own request and tag the bot again.
 
 the reaction on your request shows where it stands:
