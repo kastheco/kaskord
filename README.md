@@ -48,18 +48,11 @@
 
 ## <img src="docs/assets/fox.webp" alt="" width="34" align="top"> start
 
-you need [node](https://nodejs.org) 22 or newer, [pnpm](https://pnpm.io/installation) and a discord server where you can add bots.
+you need [node](https://nodejs.org) 22 or newer and a discord server where you can add bots.
 
 **1. make the bot** in discord's [developer portal](https://discord.com/developers/applications). give it a name and a face. under **bot**, copy its token and turn on **message content intent**.
 
-**2. get kaskord.**
-
-```bash
-git clone https://github.com/kastheco/kaskord && cd kaskord
-pnpm install && pnpm build
-```
-
-**3. introduce your bot** in a new file, `kaskord.yaml`. for the ids, turn on developer mode in discord, then right-click a channel, a person or a role.
+**2. introduce it** in a new file, `kaskord.yaml`. for the ids, turn on developer mode in discord, then right-click a channel, a person or a role.
 
 ```yaml
 bots:
@@ -77,10 +70,10 @@ bots:
         api_key: ${LANGSMITH_API_KEY}
 ```
 
-**4. light it up.** put the two secrets in `.env` next to it, and start.
+**3. light it up.** put the two secrets in `.env` next to it, and start.
 
 ```bash
-node dist/main.js
+npx kaskord
 ```
 
 the first time, it prints an invite link. open it, start again, and tag your bot.

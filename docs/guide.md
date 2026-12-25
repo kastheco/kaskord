@@ -14,12 +14,12 @@ everything the [front page](../README.md) leaves out.
 the front page has [the first start](../README.md#-start). after that, it's one command:
 
 ```bash
-node dist/main.js
+npx kaskord
 ```
 
 it reads `kaskord.yaml` and `.env` in the folder you're in. put another file's name at the end to use that config. what's already set in the environment wins over `.env`.
 
-or with docker:
+or with docker, from a clone of this repo:
 
 ```bash
 docker build -t kaskord .
@@ -285,7 +285,7 @@ export default (settings, bot) => ({
 
 two rules for ids: they fit in 40 characters, and if `read` gives a `page`, its address ends with the id.
 
-**types and helpers.** a file inside the kaskord folder can import from `kaskord`:
+**types and helpers.** run `npm install kaskord` in the same folder, and `npx kaskord` uses that copy. then your file can import from it:
 
 - `MakeAgent` is the type of the function you export. on node 22.18 or newer, the file can be typescript.
 - `turns` sorts a transcript into answers and thinking.
