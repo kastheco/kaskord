@@ -80,7 +80,7 @@ export class DiscordBot {
       const archived = await channel.threads.fetchArchived({ limit: 50 }).catch(() => undefined)
       const active = await channel.threads.fetchActive()
       for (const thread of [...active.threads.values(), ...(archived?.threads.values() ?? [])]) if (thread.parentId === id) this.missing.set(thread.id, thread)
-      for (const message of (await (channel as TextChannel).messages.fetch({ limit: 100 })).values()) if (!message.hasThread && message.reactions.cache.get(reactions.working)?.me) this.unanswered.set(message.id, message)
+      for (const message of (await (channel as TextChannel).messages.fetch({ limit: 100 })).values()) if (!message.hasThread && !message.system && message.reactions.cache.get(reactions.working)?.me) this.unanswered.set(message.id, message)
     }
     for (const role of this.bot.roles) if (![...guilds].some(guild => this.client.guilds.cache.get(guild)?.roles.cache.has(role.id))) this.log(`there is no role ${role.id} here, so ${role.name} lets nobody in`)
     for (const guild of guilds) await this.client.application!.commands.set([{ type: ApplicationCommandType.ChatInput, name: this.bot.name, description: 'what needs you and what is running' }], guild)
@@ -370,7 +370,8 @@ export class DiscordBot {
   }
 
   private async message(message: DiscordMessage) {
-    if (message.author.bot || !message.inGuild() || this.stopped) return
+    // Discord's own notices, such as a new thread or a new name, carry the name of whoever caused them.
+    if (message.author.bot || message.system || !message.inGuild() || this.stopped) return
     const thread = message.channel.isThread() ? message.channel as ThreadChannel : undefined
     const parent = thread ? thread.parentId : message.channelId
     const place = this.bot.channels.find(({ id }) => id === parent)

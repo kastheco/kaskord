@@ -694,6 +694,26 @@ describe('messages without a tag in a channel', () => {
     expect([asked.length, /nobody tagged you/.test(warp.posts[0]!.body.prompt)]).toEqual([0, false])
   })
 
+  it("never takes discord's own notices for something a person said", async () => {
+    await shared()
+    // "mia started a thread: ..." comes as a message from mia, and the name of the thread is its text.
+    const notice = discord.say(mia, channel, 'the signup page is broken', { type: 18 })
+    await quiet(notice)
+    expect(asked).toHaveLength(0)
+    const thread = await begin()
+    discord.say(mia, thread, 'a new name for this thread', { type: 4 })
+    await pause()
+    expect(warp.posts).toHaveLength(1)
+    // An older version may have started on one. No thread can open under it, so it is left alone.
+    await bot.stop()
+    warp.posts.length = 0
+    discord.reactions.set(notice.id, new Set(['👀']))
+    discord.requests.length = 0
+    await shared()
+    await pause()
+    expect(discord.requests.filter(request => request.includes(`/messages/${notice.id}/threads`))).toEqual([])
+  })
+
   it('only takes notes in a dry run', async () => {
     await shared('dry_run: true')
     await quiet(discord.say(mia, channel, 'the signup page is broken'))
