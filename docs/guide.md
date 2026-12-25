@@ -45,7 +45,7 @@ all your bots live in one file. [the example](../kaskord.example.yaml) has one f
 | `links` | [names that turn into links](#turn-names-into-links). optional |
 | `agent` | [`langsmith`](#langsmith), [`warp`](#warp) or [`custom`](#connect-something-else) |
 
-next to `bots`, [`decide`](#when-people-talk-to-each-other) says which model sorts out what isn't meant for a bot. optional.
+next to `bots`, [`decide`](#when-people-talk-to-each-other) says which model decides about messages without a tag. optional.
 
 ### rules for a channel
 
@@ -68,6 +68,7 @@ channels:
 | `open_in` | the threads for what's asked here open in that channel, and it leaves a link. it has to be one of the bot's own channels | they open here |
 | `people` | who can use it here, by the names in `people` and `roles` | all of them |
 | `decide` | its threads here are [sorted by a model](#when-people-talk-to-each-other) first | everything people write there wakes it |
+| `untagged` | what it [takes without a tag](#without-a-tag) here, in a few words | it needs a tag |
 
 threads can't hold threads. so when it's called into one, the bot opens its own in the channel, or in `open_in`, and pings whoever asked when there's an answer. with `open_in`, only a tag in the text counts, so replying to its link starts nothing.
 
@@ -144,14 +145,44 @@ bots:
 
 a tag, a reply to the bot, a picture, "stop" and the exact text of an option always go through. so does everything when the model is down. what it left out comes along as background with the next message that does go through. an answer to an open question goes alone.
 
-for each message, the model's provider gets the text, the open question, and up to eight messages from before it with the names of who wrote them. channels without `decide: true` send nothing.
+### without a tag
 
-| | | without it |
-| --- | --- | --- |
-| `dry_run` | `true` changes nothing and only logs what it would do, with a link to each message | off |
-| `sure` | how sure it has to be that a message isn't for the bot, from 0.5 to 1 | 0.7 |
-| `url` | another address that takes the same requests | openrouter |
-| `threads` | your own kinds of messages, as below | answer and work go through, handover and chat don't |
+the same model can hand out what's written in a channel. say what each bot takes there:
+
+```yaml
+bots:
+  builder:
+    channels:
+      - id: "123456789012345678"
+        untagged: changes our apps and sites. fixes, new features, releases
+  ideas:
+    channels:
+      - id: "123456789012345678"
+        untagged: how ads and offers are doing, and what to try next
+```
+
+one bot gets the message, or nobody does. that bot starts as if it was tagged, and its agent is told that nobody did. when the model isn't sure or is down, nobody gets it. a second message from the same person within five minutes joins the first, as long as the bot hasn't said anything yet.
+
+a message that tags a bot or replies to one never goes to the model. neither does one from someone who can't use the bots there. in threads a bot didn't open, it still needs a tag.
+
+### tune it
+
+```yaml
+decide:
+  threads:
+    dry_run: true
+  channels:
+    sure: 0.8
+```
+
+| | in `threads` | in `channels` | without it |
+| --- | --- | --- | --- |
+| `dry_run` | everything goes through | nobody gets anything | off |
+| `sure` | how sure it has to be that a message isn't for the bot | how sure it has to be about the bot it picks | 0.7 |
+
+a dry run logs what it would do, with a link to each message. start with one, and read the log after a day.
+
+`url`, next to `model`, is for another address that takes the same requests as openrouter. and in `threads` you can sort messages into kinds of your own:
 
 ```yaml
   threads:
@@ -163,6 +194,8 @@ for each message, the model's provider gets the text, the open question, and up 
 ```
 
 in the descriptions you can name what the model sees: `bot`, `open_question`, `earlier` and `new_message`.
+
+for each message, the model's provider gets the text, the name of who wrote it, and up to eight messages from before it with their names. in a thread it also gets the open question. in a channel it gets the channel's name, and nothing older than an hour. channels with neither setting send nothing.
 
 ## answer
 

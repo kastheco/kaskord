@@ -1,7 +1,7 @@
 import { ActivityType, ApplicationCommandType, Client, DiscordAPIError, Events, GatewayIntentBits, MessageFlags, PermissionFlagsBits, PermissionsBitField, RESTJSONErrorCodes, SnowflakeUtil, type ClientOptions, type GuildMember, type GuildTextBasedChannel, type Interaction, type Message as DiscordMessage, type TextChannel, type ThreadChannel, type User } from 'discord.js'
 import { Refusal, RequestError, said, type Ask, type Conversation, type Image, type Incoming, type Person, type Reply, type Status, type Thought } from './agent.ts'
 import type { Bot, Place } from './config.ts'
-import { sort, type Decide } from './decide.ts'
+import type { Decider, Said } from './decide.ts'
 import { clip, fromDiscord, lasted, oneLine, pieces, toDiscord, wordless, type Format } from './format.ts'
 import { askKey, askMessage, caughtUp, controls, formModal, hash, pack, settled, textModal, thinkingId, thinkingNow, thoughtFor, trail, unpack, withoutPage, withPage, type Part } from './render.ts'
 
@@ -368,34 +368,36 @@ export class DiscordBot {
     const place = this.bot.channels.find(({ id }) => id === parent)
     // Where its threads go elsewhere, only a tag counts. What it says there just points to them.
     const post = place && !place.open_in ? await this.about(message, thread) : undefined
-    if (!post) return this.take(message, thread, place)
-    // One at a time, so two people who reply at once end up in the same conversation.
-    const turn = (this.turns.get(post.id) ?? Promise.resolve()).catch(() => undefined).then(() => this.take(message, thread, place, post))
-    this.turns.set(post.id, turn)
-    await turn.finally(() => { if (this.turns.get(post.id) === turn) this.turns.delete(post.id) })
+    const picked = !post && !thread && await this.picked(message, place)
+    if (!post && !picked) return this.take(message, thread, place)
+    // One at a time, so two people who reply at once, or one who writes twice, end up in the same conversation.
+    const key = post?.id ?? `${message.channelId}:${message.author.id}`
+    const turn = (this.turns.get(key) ?? Promise.resolve()).catch(() => undefined).then(() => this.take(message, thread, place, post, picked))
+    this.turns.set(key, turn)
+    await turn.finally(() => { if (this.turns.get(key) === turn) this.turns.delete(key) })
   }
-  private async take(message: DiscordMessage<true>, thread: ThreadChannel | undefined, place?: Place, post?: DiscordMessage) {
+  private async take(message: DiscordMessage<true>, thread: ThreadChannel | undefined, place?: Place, post?: DiscordMessage, picked = false) {
     const named = message.content.includes(`<@${this.client.user!.id}>`)
     // A bare tag calls that person, and an emoji is for whoever wrote before. Neither is work, or an answer.
     if (!named && !message.attachments.size && wordless(message.content)) return
     // Calling another bot by name is not meant for this one.
     if (!named && message.mentions.users.some(user => user.bot && user.id !== this.client.user!.id && message.content.includes(`<@${user.id}>`))) return
     // A reply to the bot is meant for it, also with the ping turned off.
-    const tagged = !!post || named || (!place?.open_in && message.mentions.users.has(this.client.user!.id))
+    const tagged = !!post || named || picked || (!place?.open_in && message.mentions.users.has(this.client.user!.id))
     // Until the answer is there, adding to a request means replying to it.
-    const request = !thread && tagged ? this.tracked.get(message.reference?.messageId ?? '') : undefined
+    const request = !thread && tagged ? this.tracked.get(message.reference?.messageId ?? '') ?? (picked ? this.fresh(message) : undefined) : undefined
     const item = thread || post ? await (thread ? this.recover(thread) : this.behind(post!)).catch(error => { this.log(`could not pick up ${thread?.name ?? 'a post'}`, error); return null }) : request?.thread ? undefined : request
     if (item === undefined && (!tagged || !place)) return
     const person = this.person(message.author, message.member, place)
     if (!person) { if (tagged) await message.reply(this.stranger); return }
     if (item === null) { await message.reply(offline); return }
     if (!item && thread && !post && !place!.inside_threads) { await message.reply('tag me in the channel, and i\'ll open a new thread.'); return }
-    if (!item) { await this.begin(message, person, { place: place!, post, thread: post ? undefined : thread }); return }
+    if (!item) { await this.begin(message, person, { place: place!, post, thread: post ? undefined : thread, picked }); return }
     if (!this.clean(message) && !message.attachments.size) return
     const decide = place?.decide && !tagged && message.mentions.repliedUser?.id !== this.client.user!.id ? this.bot.decide : undefined
     if (thread && decide) {
-      const idle = this.idle(item, message, thread, decide)
-      if (!decide.dry_run && await idle) { item.aside.push(message); return }
+      const idle = this.idle(item, message, decide)
+      if (!decide.watching && await idle) { item.aside.push(message); return }
     }
     void message.react(reactions.working).catch(() => undefined)
     item.queue.push(message)
@@ -404,22 +406,38 @@ export class DiscordBot {
   }
 
   /** Whether people are talking to each other here, and not to the bot. When in doubt, the agent gets the message. */
-  private async idle(item: Tracked, message: DiscordMessage<true>, thread: ThreadChannel, decide: Decide): Promise<boolean> {
+  private async idle(item: Tracked, message: DiscordMessage<true>, decide: Decider): Promise<boolean> {
     const text = this.clean(message)
     const open = [...item.asks.values()].filter(posted => !posted.closed).flatMap(posted => posted.ask?.questions ?? [])
     // These can only mean one thing, and a model can't see pictures.
     if (message.attachments.size || stops.test(text) || open.some(question => question.options.some(option => option.toLowerCase() === text.toLowerCase()))) return false
     try {
-      const earlier = [...(await thread.messages.fetch({ before: message.id, limit: 8 })).values()].filter(other => other.content).reverse()
-        .map(other => ({ from: this.mine(other) ? `${this.bot.name} (bot)` : this.called(other.author), text: clip(withoutPage(this.clean(other)), 500) }))
-      const { kind, idle } = await sort(decide, {
+      return await decide.idle(message.url, {
         bot: this.bot.name, open_question: open.map(({ text, options }) => `${text}${options.length ? ` (${options.join(', ')})` : ''}`).join('\n') || null,
-        earlier, new_message: { from: this.called(message.author), text: clip(text, 2000) },
+        earlier: await this.earlier(message), new_message: this.words(message, 2000),
       })
-      const skip = idle >= decide.sure
-      console.log(`[${this.bot.name}] ${decide.dry_run ? 'would ' : ''}${skip ? 'ignore' : 'send'} ${message.url}: ${kind}, ${Math.round(idle * 100)}% not for it`)
-      return skip
     } catch (error) { this.log('could not decide, so the message goes through', error); return false }
+  }
+  /** Whether this bot gets a message in the channel that nobody was tagged in. */
+  private async picked(message: DiscordMessage<true>, place: Place | undefined): Promise<boolean> {
+    if (!place?.untagged || !this.bot.decide || !this.clean(message) || wordless(message.content) || !this.person(message.author, message.member, place)) return false
+    // Someone who tags or answers a bot has already picked one.
+    if (message.mentions.repliedUser?.bot || message.mentions.users.some(user => user.bot)) return false
+    return await this.bot.decide.pick(place.id, message.url, async () => ({ channel: `#${message.channel.name}`, earlier: await this.earlier(message), message: this.words(message, 2000) })) === this.bot.name
+  }
+  /** What was said right before, for the model that decides. */
+  private async earlier(message: DiscordMessage<true>): Promise<Said[]> {
+    const others = [...(await message.channel.messages.fetch({ before: message.id, limit: 8 })).values()]
+    return others.filter(other => other.content && (message.channel.isThread() || message.createdTimestamp - other.createdTimestamp < 3_600_000)).reverse().map(other => this.words(other, 500))
+  }
+  private words(message: DiscordMessage, max: number): Said {
+    return { from: this.mine(message) ? `${this.bot.name} (bot)` : `${this.called(message.author)}${message.author.bot ? ' (bot)' : ''}`, text: clip(withoutPage(this.clean(message)), max) }
+  }
+
+  /** What the same person asked here a moment ago. Without a tag, a second message is more of the same. */
+  private fresh(message: DiscordMessage) {
+    return [...this.tracked.values()].findLast(item => !item.spoke && item.requester === message.author.id && Date.now() - item.sent < 300_000
+      && (item.channel === message.channelId || item.waiting.some(other => other.channelId === message.channelId)))
   }
 
   /** Something the bot posted in the channel by itself, when this message replies to it or was written in a thread under it. */
@@ -437,7 +455,7 @@ export class DiscordBot {
    * With `post`, the conversation is about something the bot posted, and everyone who replies to it joins in.
    * Threads can't hold threads, so from inside one, or from a channel with `open_in`, the bot starts its own and leaves a link.
    */
-  private async begin(message: DiscordMessage<true>, person: Person, { place, post, thread }: { place: Place; post?: DiscordMessage | undefined; thread?: ThreadChannel | undefined }) {
+  private async begin(message: DiscordMessage<true>, person: Person, { place, post, thread, picked }: { place: Place; post?: DiscordMessage | undefined; thread?: ThreadChannel | undefined; picked: boolean }) {
     const text = this.clean(message)
     if (!text) { await message.reply('tell me what you need, in the same message.'); return }
     this.starting++
@@ -449,7 +467,7 @@ export class DiscordBot {
       const start = post ?? moved
       // Marked as well, so it is found again when kaskord stops before the answer is there.
       await start?.react(reactions.working).catch(() => undefined)
-      const id = await this.bot.agent.start({ from: person, text: `${text}${background}`, images, url: (start ?? message).url })
+      const id = await this.bot.agent.start({ from: person, text: `${text}${picked ? '\n\n(nobody tagged you. you got this because it looks like something for you.)' : ''}${background}`, images, url: (start ?? message).url })
       this.follow(start ?? message, post ? this.clean(post) : text, id, person.id, start ? { own: true, waiting: [message] } : {})
       if (moved) await message.reply(`i'm on it: ${moved.url}`)
     } catch (error) {

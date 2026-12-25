@@ -96,7 +96,7 @@ export class FakeDiscord {
   }
   private save(where: string, body: Any) {
     const id = this.id()
-    const message = { id, channel_id: where, guild_id: guild, content: '', components: [], embeds: [], attachments: [], mentions: [...String(body.content ?? '').matchAll(/<@(\d+)>/g)].map(match => this.user(match[1]!, 'x')), mention_roles: [], mention_everyone: false, pinned: false, tts: false, type: 0, timestamp: new Date().toISOString(), edited_timestamp: null, ...body }
+    const message = { id, channel_id: where, guild_id: guild, content: '', components: [], embeds: [], attachments: [], mentions: [...String(body.content ?? '').matchAll(/<@(\d+)>/g)].map(match => this.user(match[1]!, 'x', match[1] === me)), mention_roles: [], mention_everyone: false, pinned: false, tts: false, type: 0, timestamp: new Date().toISOString(), edited_timestamp: null, ...body }
     this.messages.set(where, [...this.in(where), message])
     return message
   }

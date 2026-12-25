@@ -4,7 +4,7 @@ import type { Agent, Person } from './agent.ts'
 import { customAgent, customConfig } from './agents/custom.ts'
 import { LangsmithAgent, langsmithConfig } from './agents/langsmith.ts'
 import { WarpAgent, warpConfig } from './agents/warp.ts'
-import { decideConfig, type Decide } from './decide.ts'
+import { decideConfig, Decider } from './decide.ts'
 
 const snowflake = z.string({ error: 'put discord ids in quotes' }).regex(/^\d{15,20}$/, 'not a discord id')
 /** What a bot does in a channel. A plain id is a channel without rules of its own. */
@@ -20,6 +20,8 @@ const placeSchema = z.preprocess(channel => typeof channel === 'object' ? channe
   open_in: snowflake.optional(),
   /** Leave out what people say to each other in its threads here. How is in `decide`, next to `bots`. */
   decide: z.boolean().default(false),
+  /** What it takes here when nobody tags a bot. The model that decides picks one bot, or nobody. */
+  untagged: z.string().min(1).optional(),
 }))
 const botSchema = z.strictObject({
   token: z.string().min(1),
@@ -39,11 +41,11 @@ const botSchema = z.strictObject({
   .refine(bot => bot.channels.every(place => place.people?.every(name => name in bot.people || name in bot.roles) ?? true), { error: 'a channel can only name someone from people or roles', path: ['channels'] })
   .refine(bot => bot.channels.every(place => !place.open_in || bot.channels.some(other => other.id === place.open_in && !other.open_in)), { error: 'open_in has to be another of its channels, and one that keeps its own threads', path: ['channels'] })
 const configSchema = z.strictObject({ decide: decideConfig.optional(), bots: z.record(z.string().regex(/^[a-z0-9_-]{1,32}$/, 'use a-z, 0-9, _ and -'), botSchema) })
-  .refine(config => config.decide || !Object.values(config.bots).some(bot => bot.channels.some(place => place.decide)), { error: 'a channel uses decide, so its model and key have to be here, next to bots', path: ['decide'] })
+  .refine(config => config.decide || !Object.values(config.bots).some(bot => bot.channels.some(place => place.decide || place.untagged)), { error: 'a channel uses decide or untagged, so the model and its key have to be here, next to bots', path: ['decide'] })
 
 export type Place = z.infer<typeof placeSchema>
 export type Role = { id: string; name: string }
-export type Bot = { name: string; token: string; channels: Place[]; people: Person[]; roles: Role[]; links: Record<string, string>; agent: Agent; decide?: Decide | undefined }
+export type Bot = { name: string; token: string; channels: Place[]; people: Person[]; roles: Role[]; links: Record<string, string>; agent: Agent; decide?: Decider | undefined }
 
 /** `folder` is where the config is, because the files it names are next to it. */
 export async function readConfig(source: string, env: Record<string, string | undefined>, folder = '.'): Promise<Bot[]> {
@@ -58,8 +60,11 @@ export async function readConfig(source: string, env: Record<string, string | un
   if (missing.size) throw new Error(`missing from the environment: ${[...missing].join(', ')}`)
   const result = configSchema.safeParse(filled)
   if (!result.success) throw new Error(`the config is not right:\n${z.prettifyError(result.error)}`)
+  const takers: Record<string, Record<string, string>> = {}
+  for (const [name, { channels }] of Object.entries(result.data.bots)) for (const { id, untagged } of channels) if (untagged) (takers[id] ??= {})[name] = untagged
+  const decide = result.data.decide && new Decider(result.data.decide, takers)
   return Promise.all(Object.entries(result.data.bots).map(async ([name, { token, channels, links, ...bot }]) => ({
-    name, token, channels, links, decide: result.data.decide,
+    name, token, channels, links, decide,
     people: Object.entries(bot.people).map(([person, id]) => ({ id, name: person, owner: person === bot.owner })),
     roles: Object.entries(bot.roles).map(([role, id]) => ({ id, name: role })),
     agent: bot.agent.langsmith ? new LangsmithAgent(bot.agent.langsmith, name) : bot.agent.warp ? new WarpAgent(bot.agent.warp) : await customAgent(bot.agent.custom!, name, folder),

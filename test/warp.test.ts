@@ -57,7 +57,7 @@ class FakeWarp {
 }
 
 let warp: FakeWarp, discord: FakeDiscord, bot: DiscordBot
-const launch = async (channels = `["${channel}"]`, decide = '') => {
+const launch = async (channels = `["${channel}"]`, decide = '', more = '') => {
   const config = (await readConfig(`
 ${decide}
 bots:
@@ -68,6 +68,7 @@ bots:
     owner: mia
     links: { 'APP-\\d+': 'https://linear.app/acme/issue/$&', '(web)#(\\d+)': 'https://github.com/acme/$1/pull/$2' }
     agent: { warp: { factory: f1, key: factory-key, owner_key: mia-key, url: "http://127.0.0.1:${(warp.server.address() as AddressInfo).port}" } }
+${more}
 `, {}))[0]!
   // The real pace is 10 and 15 seconds. The behaviour is the same.
   Object.assign(config.agent, { every: 100, settle: 100 })
@@ -529,7 +530,7 @@ describe('sorting out what people say to each other', () => {
   /** It takes anything about lunch as talk between people. */
   const sorted = async (more = '', rule = ', decide: true') => {
     await bot.stop()
-    await launch(`[{ id: "${channel}"${rule} }]`, `decide: { url: "http://127.0.0.1:${(server.address() as AddressInfo).port}", model: small, key: decide-key${more} }`)
+    await launch(`[{ id: "${channel}"${rule} }]`, `decide: { url: "http://127.0.0.1:${(server.address() as AddressInfo).port}", model: small, key: decide-key, threads: {${more}} }`)
   }
   beforeEach(async () => {
     asked = []; down = false
@@ -594,7 +595,7 @@ describe('sorting out what people say to each other', () => {
   })
 
   it('only takes notes in a dry run', async () => {
-    await sorted(', dry_run: true')
+    await sorted('dry_run: true')
     const thread = await begin()
     const chat = discord.say(ben, thread, 'lunch?')
     await until('the message', () => warp.posts.length === 2)
@@ -618,7 +619,104 @@ describe('sorting out what people say to each other', () => {
 
   it('wants a model before a channel can use it', async () => {
     await bot.stop()
-    await expect(launch(`[{ id: "${channel}", decide: true }]`)).rejects.toThrow('its model and key have to be here')
+    await expect(launch(`[{ id: "${channel}", decide: true }]`)).rejects.toThrow('the model and its key have to be here')
     await launch()
+  })
+})
+
+describe('messages without a tag in a channel', () => {
+  const elsewhere = '100000000000000005'
+  let asked: Any[], down: boolean, server: Server
+  /** The words in a message say which bot it is for, and how sure the model is. */
+  const shared = async (channels = '', rules = '') => {
+    await bot.stop()
+    await launch(`[{ id: "${channel}", untagged: changes our apps${rules} }${rules ? `, "${elsewhere}"` : ''}]`, `decide: { url: "http://127.0.0.1:${(server.address() as AddressInfo).port}", model: small, key: decide-key, channels: {${channels}} }`, `
+  ideas:
+    token: y
+    channels: [{ id: "${channel}", untagged: what to try next }]
+    people: { mia: "${mia.id}" }
+    owner: mia
+    agent: { langsmith: { url: "http://127.0.0.1:1" } }`)
+  }
+  const notes = () => vi.mocked(console.log).mock.calls.map(([line]) => String(line)).filter(line => line.startsWith('[decide]'))
+  const quiet = async (message: Any) => { await pause(); expect([warp.posts.length, discord.marks(message.id)]).toEqual([0, '']) }
+  beforeEach(async () => {
+    asked = []; down = false
+    server = createServer(async (req, res) => {
+      let raw = ''
+      for await (const chunk of req) raw += chunk
+      const body = JSON.parse(raw)
+      asked.push(body)
+      const text = body.state.message.text
+      const [choice, odds] = /broken|only safari/.test(text) ? ['builder', 0.9] : /maybe/.test(text) ? ['builder', 0.6] : /try/.test(text) ? ['ideas', 0.95] : ['nobody', 0.9]
+      res.writeHead(down ? 500 : 200).end(JSON.stringify({ answers: { who: { type: 'choice', choice, probabilities: { [choice]: odds } } } }))
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  })
+  afterEach(() => { server.closeAllConnections(); server.close() })
+
+  it('takes what is meant for it, and a second message joins the first', async () => {
+    await shared()
+    discord.say(ben, channel, 'morning')
+    const first = discord.say(mia, channel, 'the signup page is broken')
+    await until('the run', () => warp.posts.length)
+    expect(warp.posts[0]!.body.prompt).toMatch(/^the signup page is broken\n\n\(nobody tagged you\. you got this because it looks like something for you\.\)/)
+    expect(discord.marks(first.id)).toBe('👀')
+    expect(asked.at(-1)).toMatchObject({ state: { channel: '#work', earlier: [{ from: 'ben', text: 'morning' }], message: { from: 'mia', text: 'the signup page is broken' } }, questions: { who: { criteria: { builder: 'changes our apps', ideas: 'what to try next', nobody: expect.any(String) } } } })
+    discord.say(mia, channel, 'only safari')
+    await until('the addition', () => warp.posts.length === 2)
+    expect(warp.posts[1]).toMatchObject({ path: '/agent/runs/run-1/followups', body: { message: expect.stringMatching(/^only safari/) } })
+    warp.rests('fixed.')
+    await find(first.id, /fixed/)
+    expect(discord.threads).toHaveLength(1)
+    expect(notes().at(-1)).toMatch(/^\[decide\] give https:\/\/discord\.com\S+ to builder: builder, 90%$/)
+  })
+
+  it('stays quiet when it is for another bot, for people, or not sure enough', async () => {
+    await shared()
+    for (const text of ['what should we try next?', 'lunch?', 'maybe we need a new page']) await quiet(discord.say(mia, channel, text))
+    expect(asked).toHaveLength(3)
+    down = true
+    await quiet(discord.say(mia, channel, 'the signup page is broken'))
+    expect(asked).toHaveLength(4)
+  })
+
+  it('never asks about emoji, strangers, or a message for a certain bot', async () => {
+    await shared()
+    const post = discord.say({ ...mia, id: '200000000000000009', username: 'ideas', bot: true }, channel, 'the numbers are in')
+    await quiet(discord.say(mia, channel, '👍'))
+    await quiet(discord.say({ ...mia, id: '200000000000000005', username: 'eve' }, channel, 'the signup page is broken'))
+    await quiet(discord.answer(mia, post, 'this is broken'))
+    expect(asked).toHaveLength(0)
+    discord.say(mia, channel, `<@${me}> the signup page is broken`)
+    await until('the run', () => warp.posts.length)
+    expect([asked.length, /nobody tagged you/.test(warp.posts[0]!.body.prompt)]).toEqual([0, false])
+  })
+
+  it('only takes notes in a dry run', async () => {
+    await shared('dry_run: true')
+    await quiet(discord.say(mia, channel, 'the signup page is broken'))
+    expect(notes()).toEqual([expect.stringMatching(/^\[decide\] would give https:\/\/discord\.com\S+ to builder: builder, 90%$/)])
+  })
+
+  it('works in its own channel, and leaves a link', async () => {
+    discord.channels.set(elsewhere, { ...discord.channels.get(channel)!, id: elsewhere, name: 'builds' })
+    await shared('', `, open_in: "${elsewhere}"`)
+    const first = discord.say(mia, channel, 'the signup page is broken')
+    await until('the link', () => discord.in(channel).find(message => /i'm on it/.test(message.content)))
+    discord.say(mia, channel, 'only safari')
+    await until('the addition', () => warp.posts.length === 2)
+    expect(warp.posts[1]!.path).toBe('/agent/runs/run-1/followups')
+    expect(discord.marks(first.id)).toBe('👀')
+  })
+
+  it('asks the model once, however many bots are there', async () => {
+    const decider = (await readConfig(`
+decide: { url: "http://127.0.0.1:${(server.address() as AddressInfo).port}", model: small, key: x }
+bots: { a: { token: x, channels: [{ id: "${channel}", untagged: things }], people: { mia: "${mia.id}" }, owner: mia, agent: { langsmith: { url: "http://127.0.0.1:1" } } } }`, {}))[0]!.decide!
+    const read = async () => ({ channel: '#work', earlier: [], message: { from: 'mia', text: 'broken' } })
+    await Promise.all([decider.pick(channel, 'https://x/1', read), decider.pick(channel, 'https://x/1', read)])
+    await decider.pick(channel, 'https://x/1', read)
+    expect(asked).toHaveLength(1)
   })
 })
