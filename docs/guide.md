@@ -45,7 +45,7 @@ all your bots live in one file. [the example](../kaskord.example.yaml) has one f
 | `roles` | everyone with one of these discord roles can use it, too: a name you pick, and the role's id. optional |
 | `owner` | one of those people. gets pinged for every question |
 | `links` | [names that turn into links](#turn-names-into-links). optional |
-| `agent` | [`langsmith`](#langsmith), [`warp`](#warp), [`claude`](#claude-alpha) or [`custom`](#connect-something-else) |
+| `agent` | [`langsmith`](#langsmith), [`warp`](#warp), [`claude`](#claude-alpha) (alpha) or [`custom`](#connect-something-else) |
 
 next to `bots`, [`decide`](#when-people-talk-to-each-other) says which model decides about messages without a tag. optional.
 
@@ -423,7 +423,7 @@ two rules for ids: they fit in 40 characters, and if `read` gives a `page`, its 
 | approving with changes | not yet. reject, and say what to change |
 | more than five questions at once | one text field for all of them. more than five approvals at once can't be answered from discord |
 | more than 25 options | listed in the message, and you type the answer |
-| speed | it looks for news every 3 seconds for langsmith and claude and 5 for warp, and less often once work runs longer than five minutes |
+| speed | it looks for news every 3 seconds for langsmith and claude (alpha) and 5 for warp, and less often once work runs longer than five minutes |
 
 ## when it won't start
 

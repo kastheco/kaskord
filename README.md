@@ -17,7 +17,7 @@
   <a href="#-start">start</a> ·
   <a href="#-langsmith">langsmith</a> ·
   <a href="#-warp">warp</a> ·
-  <a href="#-claude-alpha">claude</a> ·
+  <a href="#-claude-alpha">claude (alpha)</a> ·
   <a href="#-your-own-agent">your own agent</a> ·
   <a href="docs/guide.md">guide</a>
 </p>
