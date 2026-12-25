@@ -5,6 +5,15 @@
 <h3 align="center">a discord front end for your langsmith agents and warp factories.</h3>
 
 <p align="center">
+  <a href="https://www.npmjs.com/package/kaskord"><img src="https://img.shields.io/npm/v/kaskord?style=flat-square&amp;labelColor=131737&amp;color=d63e28&amp;logo=npm" alt="npm version"></a>
+  <a href="https://github.com/kastheco/kaskord/releases/latest"><img src="https://img.shields.io/github/v/release/kastheco/kaskord?style=flat-square&amp;labelColor=131737&amp;color=d63e28&amp;logo=github" alt="latest release"></a>
+  <a href="https://github.com/kastheco/kaskord/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/kastheco/kaskord/ci.yml?branch=main&amp;label=build&amp;style=flat-square&amp;labelColor=131737&amp;logo=githubactions&amp;logoColor=white" alt="build status"></a>
+  <a href="https://nodejs.org"><img src="https://img.shields.io/node/v/kaskord?style=flat-square&amp;labelColor=131737&amp;color=7c5fb0&amp;logo=nodedotjs" alt="node version"></a>
+  <a href="docs/guide.md#connect-something-else"><img src="https://img.shields.io/npm/types/kaskord?style=flat-square&amp;labelColor=131737&amp;color=7c5fb0&amp;logo=typescript" alt="types included"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/kastheco/kaskord?style=flat-square&amp;labelColor=131737&amp;color=7c5fb0" alt="license"></a>
+</p>
+
+<p align="center">
   <a href="#-start">start</a> ·
   <a href="#-langsmith">langsmith</a> ·
   <a href="#-warp">warp</a> ·
