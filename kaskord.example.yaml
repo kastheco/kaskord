@@ -1,4 +1,8 @@
 # copy this to kaskord.yaml. ${NAMES} are read from the environment, so no secret has to live in this file.
+decide:                                    # optional. a small model leaves out what people say to each other
+  model: typesafe/jev-1.16                 # any decision model on openrouter
+  key: ${OPENROUTER_API_KEY}
+
 bots:
   helper:                                  # also the slash command: /helper
     token: ${HELPER_DISCORD_TOKEN}
@@ -19,7 +23,8 @@ bots:
   builder:
     token: ${BUILDER_DISCORD_TOKEN}
     channels:
-      - "223456789012345678"               # where it works
+      - id: "223456789012345678"           # where it works
+        decide: true                       # only what's meant for it wakes it up in here
       - id: "123456789012345678"           # it can also be called in here, where people talk with helper
         inside_threads: true               # tag it in a thread it didn't open
         hear_bots: true                    # it reads what helper said, too

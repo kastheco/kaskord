@@ -45,6 +45,8 @@ all your bots live in one file. [the example](../kaskord.example.yaml) has one f
 | `links` | [names that turn into links](#turn-names-into-links). optional |
 | `agent` | [`langsmith`](#langsmith), [`warp`](#warp) or [`custom`](#connect-something-else) |
 
+next to `bots`, [`decide`](#when-people-talk-to-each-other) says which model sorts out what isn't meant for a bot. optional.
+
 ### rules for a channel
 
 a channel is its id, or its id with rules. this one lets people call `builder` into the channel where they talk with another bot:
@@ -65,6 +67,7 @@ channels:
 | `hear_bots` | the agent also reads what other bots said there | it only reads people and itself |
 | `open_in` | the threads for what's asked here open in that channel, and it leaves a link. it has to be one of the bot's own channels | they open here |
 | `people` | who can use it here, by the names in `people` and `roles` | all of them |
+| `decide` | its threads here are [sorted by a model](#when-people-talk-to-each-other) first | everything people write there wakes it |
 
 threads can't hold threads. so when it's called into one, the bot opens its own in the channel, or in `open_in`, and pings whoever asked when there's an answer. with `open_in`, only a tag in the text counts, so replying to its link starts nothing.
 
@@ -123,6 +126,43 @@ the reaction on your request shows where it stands:
 `/<bot name>` lists everything that's waiting, stuck or running.
 
 along with your words, the agent gets your name, your pictures, the message you replied to, and up to ten messages people wrote in the channel in the hour before.
+
+### when people talk to each other
+
+a small decision model can sort what's written in a thread, so "are we still on for lunch?" doesn't wake the agent or answer its question. name the model once, and turn it on per channel:
+
+```yaml
+decide:
+  model: typesafe/jev-1.16
+  key: ${OPENROUTER_API_KEY}
+bots:
+  builder:
+    channels:
+      - id: "123456789012345678"
+        decide: true
+```
+
+a tag, a reply to the bot, a picture, "stop" and the exact text of an option always go through. so does everything when the model is down. what it left out comes along as background with the next message that does go through. an answer to an open question goes alone.
+
+for each message, the model's provider gets the text, the open question, and up to eight messages from before it with the names of who wrote them. channels without `decide: true` send nothing.
+
+| | | without it |
+| --- | --- | --- |
+| `dry_run` | `true` changes nothing and only logs what it would do, with a link to each message | off |
+| `sure` | how sure it has to be that a message isn't for the bot, from 0.5 to 1 | 0.7 |
+| `url` | another address that takes the same requests | openrouter |
+| `threads` | your own kinds of messages, as below | answer and work go through, handover and chat don't |
+
+```yaml
+  threads:
+    ask: What is `new_message`?
+    send:
+      work: Asks for something, or says something about the work.
+    ignore:
+      chat: People talking to each other.
+```
+
+in the descriptions you can name what the model sees: `bot`, `open_question`, `earlier` and `new_message`.
 
 ## answer
 

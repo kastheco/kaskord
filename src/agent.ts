@@ -83,12 +83,12 @@ export const said = (question: Question, reply?: Reply) => [...(reply?.picks ?? 
 /** An error whose message is safe and useful to show in discord. */
 export class Refusal extends Error {}
 
-export async function request(url: string, init: { method?: string; headers: Record<string, string>; body?: unknown }): Promise<unknown> {
+export async function request(url: string, init: { method?: string; headers: Record<string, string>; body?: unknown; timeout?: number }): Promise<unknown> {
   const reading = !init.method || init.method === 'GET'
   for (let attempt = 0; ; attempt++) {
     const response = await fetch(url, {
       method: init.method ?? 'GET', headers: { ...init.headers, ...(init.body === undefined ? {} : { 'content-type': 'application/json' }) },
-      ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }), redirect: 'error', signal: AbortSignal.timeout(20_000),
+      ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }), redirect: 'error', signal: AbortSignal.timeout(init.timeout ?? 20_000),
     })
     if (response.ok) { const text = await response.text(); return text ? JSON.parse(text) : null }
     // Only reads are repeated. A write that failed halfway may have worked, and repeating it would start the work twice.

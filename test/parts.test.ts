@@ -76,8 +76,8 @@ it('explains what is wrong with a config', async () => {
   await wrong(good.replace(/agent: .*/, 'agent: {}'), 'needs exactly one of langsmith, warp and custom')
   const place = async (rules: string) => (await readConfig(`${good.replace('["100000000000000002"]', `["100000000000000002", { id: "100000000000000005", ${rules} }]`)}    roles: { crew: "100000000000000004" }\n`, { T: 'x' }))[0]!.channels
   expect(await place('inside_threads: true, open_in: "100000000000000002", people: [crew]')).toEqual([
-    { id: '100000000000000002', inside_threads: false, hear_bots: false },
-    { id: '100000000000000005', inside_threads: true, hear_bots: false, open_in: '100000000000000002', people: ['crew'] },
+    { id: '100000000000000002', inside_threads: false, hear_bots: false, decide: false },
+    { id: '100000000000000005', inside_threads: true, hear_bots: false, decide: false, open_in: '100000000000000002', people: ['crew'] },
   ])
   await expect(place('people: [eve]')).rejects.toThrow('a channel can only name someone from people or roles')
   await expect(place('open_in: "100000000000000009"')).rejects.toThrow('open_in has to be another of its channels')
