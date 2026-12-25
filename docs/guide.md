@@ -1,0 +1,330 @@
+# the guide
+
+everything the [front page](../README.md) leaves out.
+
+**set it up:** [run it](#run-it) · [the config](#the-config) · [who can do what](#who-can-do-what) · [names into links](#turn-names-into-links)<br>
+**use it:** [ask](#ask) · [answer](#answer) · [stop](#stop) · [what pings](#what-pings) · [what it looks like](#what-it-looks-like)<br>
+**connect it:** [langsmith](#langsmith) · [warp](#warp) · [something else](#connect-something-else)<br>
+**good to know:** [limits](#limits) · [when it won't start](#when-it-wont-start) · [work on it](#work-on-it)
+
+<p align="center"><img src="assets/cord.svg" alt="" width="100%"></p>
+
+## run it
+
+the front page has [the first start](../README.md#-start). after that, it's one command:
+
+```bash
+node dist/main.js
+```
+
+it reads `kaskord.yaml` and `.env` in the folder you're in. put another file's name at the end to use that config. what's already set in the environment wins over `.env`.
+
+or with docker:
+
+```bash
+docker build -t kaskord .
+docker run --env-file .env -v ./kaskord.yaml:/app/kaskord.yaml kaskord
+```
+
+it only makes outgoing connections, so it runs anywhere a small process can stay up. run one copy. two would both answer.
+
+it saves nothing. after a restart it finds its threads in discord, asks the agent what happened and posts what's missing. old buttons keep working. the one thing it can't catch up on is what people wrote while it was off, so write that again.
+
+## the config
+
+all your bots live in one file. [the example](../kaskord.example.yaml) has one for langsmith and one for warp.
+
+| | |
+| --- | --- |
+| the bot's name | also its command, like `/helper`. lowercase letters, digits, `_` and `-` |
+| `token` | from its discord app. every bot needs an app of its own |
+| `channels` | where people can tag it, with [rules per channel](#rules-for-a-channel) if you like. [work from elsewhere](#work-that-starts-elsewhere) lands in the first one |
+| `people` | who can use it: a name you pick, and their discord id |
+| `roles` | everyone with one of these discord roles can use it, too: a name you pick, and the role's id. optional |
+| `owner` | one of those people. gets pinged for every question |
+| `links` | [names that turn into links](#turn-names-into-links). optional |
+| `agent` | [`langsmith`](#langsmith), [`warp`](#warp) or [`custom`](#connect-something-else) |
+
+### rules for a channel
+
+a channel is its id, or its id with rules. this one lets people call `builder` into the channel where they talk with another bot:
+
+```yaml
+channels:
+  - "123456789012345678"            # where it works
+  - id: "234567890123456789"        # where it can be called in
+    inside_threads: true
+    hear_bots: true
+    open_in: "123456789012345678"
+    people: [ana, ben]
+```
+
+| | | without it |
+| --- | --- | --- |
+| `inside_threads` | a tag works in threads the bot didn't open. the agent gets what was said there, up to the last 100 messages | it asks people to tag it in the channel |
+| `hear_bots` | the agent also reads what other bots said there | it only reads people and itself |
+| `open_in` | the threads for what's asked here open in that channel, and it leaves a link. it has to be one of the bot's own channels | they open here |
+| `people` | who can use it here, by the names in `people` and `roles` | all of them |
+
+threads can't hold threads. so when it's called into one, the bot opens its own in the channel, or in `open_in`, and pings whoever asked when there's an answer. with `open_in`, only a tag in the text counts, so replying to its link starts nothing.
+
+- **secrets stay out of the file.** `${NAME}` is read from the environment.
+- **discord ids go in quotes.** without them, yaml rounds them to a different number.
+
+## who can do what
+
+| | people and roles in the config | everyone else in the channel |
+| --- | --- | --- |
+| start, add, answer, stop | yes | no |
+| see the thinking, use the command | yes | no |
+| read the threads | yes | yes |
+
+a role is checked every time, so whoever loses it is out right away. to let in the whole server, use the server's own id as a role.
+
+the agent knows people from `people` by the name you gave them, and everyone else by their discord username. display names don't count, because anyone can change theirs to yours.
+
+a thread is as private as its channel. use a private channel for private work.
+
+when someone tags the bot, the agent also reads [the last few messages](#ask) in that channel, whoever wrote them. in a channel that's open to strangers, give the agent only tools you'd trust it with there, and put approvals on the rest.
+
+messages from other bots never start anything. the agent only reads them where [`hear_bots`](#rules-for-a-channel) is on. in its own threads, a bot leaves a message alone when it tags another bot and not this one.
+
+## turn names into links
+
+say what your tickets and PRs look like, and they become links wherever the agent mentions one.
+
+```yaml
+links:
+  'APP-\d+': https://linear.app/acme/issue/$&
+  '(web|api)#(\d+)': https://github.com/acme/$1/pull/$2
+```
+
+on the left is a regular expression. on the right, `$&` is the whole name, and `$1` and `$2` are its groups. text in code blocks stays as it is.
+
+<p align="center"><img src="assets/cord.svg" alt="" width="100%"></p>
+
+## ask
+
+tag the bot in one of its channels, with what you need in the same message. it reacts with 👀, and opens a thread as soon as it has something to say. in the thread, write without a tag.
+
+to add something before the thread is there, reply to your own request and tag the bot again.
+
+the reaction on your request shows where it stands:
+
+| | |
+| --- | --- |
+| 👀 | working on it |
+| ❓ | needs a person |
+| ✅ | done |
+| ⚠️ | stuck |
+
+`/<bot name>` lists everything that's waiting, stuck or running.
+
+along with your words, the agent gets your name, your pictures, the message you replied to, and up to ten messages people wrote in the channel in the hour before.
+
+## answer
+
+| the agent asks | you get |
+| --- | --- |
+| one question with up to four short options | buttons |
+| one with more options, longer ones, or several to pick | a menu |
+| one without options | a button that opens a text field |
+| two to five questions | a form |
+
+the option the agent suggests comes first. **something else** lets you answer in your own words.
+
+you can also type. when one question is open, what you write in the thread is the answer to it, and typing an option's name picks it.
+
+the first answer counts. the buttons switch off, and a small line says who answered what.
+
+## stop
+
+write "stop" in the thread. if there's no thread yet, reply to your request with a tag and "stop".
+
+while a question is open, "stop" counts as its answer. answer first, then stop.
+
+## what pings
+
+| | who |
+| --- | --- |
+| a question | whoever asked for the work, and the owner |
+| it got stuck | whoever asked for the work |
+| the end of work that took over a minute | whoever asked for the work |
+| the agent writes `@ana` | ana, if she's in `people` or has used the bot since it started |
+
+everything else arrives silently or without a ping.
+
+## what it looks like
+
+**thinking.** while the agent works, one small grey message says what it's doing and keeps editing itself. with the answer it shrinks to "💭 thought for 1m 9s". **show** opens the steps, for the person who clicked only.
+
+**answers.** models write markdown that discord can't show, so kaskord translates it:
+
+| the agent writes | discord shows |
+| --- | --- |
+| a small table | neat columns |
+| a wide table, or one with links | a list |
+| a checkbox | ☐ or ☑ |
+| `2026-01-31T09:00:00Z` | that moment in each reader's own time zone |
+| a picture | a link to it |
+| something that looks like an api key | `[hidden]` |
+
+long answers are split between paragraphs, and code blocks survive the cut.
+
+<p align="center"><img src="assets/cord.svg" alt="" width="100%"></p>
+
+## langsmith
+
+works with managed agents, langsmith deployments, and any [agent server](https://docs.langchain.com/langsmith/agent-server) you run.
+
+```yaml
+agent:
+  langsmith:
+    url: https://your-agent.example.langgraph.app
+    assistant: agent                  # the graph or assistant. this is the default
+    api_key: ${LANGSMITH_API_KEY}
+```
+
+a server of your own without a login needs neither `api_key` nor `secret`.
+
+### managed agents
+
+if the agent uses `auth: "backend"`, give kaskord the agent's secret in place of `api_key`:
+
+```yaml
+    secret: ${MDA_INGRESS_SECRET}
+```
+
+to the agent, everyone in discord is then one user, `kaskord:<bot name>`. managed agents hide a thread from every other user, and here the whole team shares it. each message still says who wrote it.
+
+### approvals
+
+`interruptOn` and the human-in-the-loop middleware work as they are, from javascript and python.
+
+- you get **approve** and **reject**, or whichever of the two the agent allows.
+- typing something instead rejects, with your words as the reason. if the agent takes `respond` but not `reject`, your words become the tool's result.
+- by default it asks "can i use refund?" and lists the arguments. set a `description` on the tool in `interruptOn` to word it yourself.
+
+### your own questions
+
+```js
+const colour = interrupt({ question: 'which colour?', options: ['red', 'blue'] })
+```
+
+that's two buttons, and `colour` is the text of the one that was clicked. leave out `options` to let people type. any other value is shown as it is.
+
+### work that starts elsewhere
+
+a nightly run can ask for a person, too. put the bot's name in the langgraph thread's metadata:
+
+```json
+{ "kaskord": "helper", "title": "nightly check" }
+```
+
+when that run pauses, it gets a discord thread in the bot's first channel, and the owner is pinged.
+
+### what your agent posts by itself
+
+an agent can also post in the channel with the bot's own token, without going through kaskord. a reply to such a post, or anything written in a thread under it, is a conversation about that post, and nobody has to tag the bot for it. there's one conversation per post, however many people join in.
+
+to let people talk to the run that wrote the post, put the link to it on that run's thread:
+
+```json
+{ "kaskord": "helper", "discord": "https://discord.com/channels/<server>/<channel>/<message>" }
+```
+
+make the text of the post the last thing the agent says there. without that link, the agent gets the text of the post and starts fresh.
+
+work that starts in discord is marked the same way, so you can find it in langsmith: `kaskord`, `title` and `discord` (the link to the request) on the thread, and `discord_user` on each run.
+
+## warp
+
+```yaml
+agent:
+  warp:
+    factory: your-factory-id          # from the factory's web address
+    key: ${WARP_FACTORY_KEY}
+    owner_key: ${WARP_OWNER_KEY}      # optional
+```
+
+**two keys.** warp treats what's sent with a personal key as that person's own decision. `owner_key` is the owner's, and it's only used for what the owner writes or clicks. everyone else goes through `key`, with their name on the message.
+
+**what it costs.** each message wakes the factory, and warp charges for that. what one person writes within five seconds goes as one message.
+
+**what you see.** the first thing said in a thread links to the run in warp. questions, reviews and blocked work from the factory's inbox get a thread, wherever the work started. when the factory wakes up for its own reasons, such as a finished check, you only hear about it if someone's needed or the work is done.
+
+## connect something else
+
+any agent you can call from javascript works. put it in a file and name it in the config:
+
+```yaml
+agent:
+  custom:
+    file: ./my-agent.mjs               # from the folder the config is in
+    url: https://agent.example.com    # everything else is yours, and goes to your file
+    key: ${MY_AGENT_KEY}
+```
+
+the file's default export is a function. it gets those settings and the bot's name, and returns the agent: seven functions, and two numbers that say how often to look and how long to collect messages.
+
+```js
+export default (settings, bot) => ({
+  every: 3000,
+  settle: 1500,
+  async start(message) {},            // someone tagged the bot. returns an id
+  async send(id, message) {},         // someone wrote more
+  async answer(id, ask, answer) {},   // someone answered a question
+  async stop(id, person) {},
+  async read(id) {},                  // everything there is to show
+  async find(url) {},                 // after a restart: the id for a discord message
+  async waiting() {},                 // ids of work that needs a person
+})
+```
+
+[`examples/agent.mjs`](../examples/agent.mjs) is a whole one you can run. [`src/agent.ts`](../src/agent.ts) says what goes in and out, and [`langsmith.ts`](../src/agents/langsmith.ts) shows how a real one does it.
+
+two rules for ids: they fit in 40 characters, and if `read` gives a `page`, its address ends with the id.
+
+**types and helpers.** a file inside the kaskord folder can import from `kaskord`:
+
+- `MakeAgent` is the type of the function you export. on node 22.18 or newer, the file can be typescript.
+- `turns` sorts a transcript into answers and thinking.
+- `signed` adds who wrote a message, and `request` calls an api and repeats reads that fail.
+- throw a `Refusal` to show its text in discord. other errors only go to the log.
+
+<p align="center"><img src="assets/cord.svg" alt="" width="100%"></p>
+
+## limits
+
+| | |
+| --- | --- |
+| pictures | png, jpeg, gif and webp, up to 8 MB, five at a time. a warp factory gets only those in the first message |
+| other files | not passed on yet, in either direction |
+| approving with changes | not yet. reject, and say what to change |
+| more than five questions at once | one text field for all of them. more than five approvals at once can't be answered from discord |
+| more than 25 options | listed in the message, and you type the answer |
+| speed | it looks for news every 3 seconds for langsmith and 5 for warp, and less often once work runs longer than five minutes |
+
+## when it won't start
+
+it says why. a bot that can't sign in doesn't stop the others.
+
+| it says | do this |
+| --- | --- |
+| `turn on message content intent` | it's in the [developer portal](https://discord.com/developers/applications), under **bot** |
+| `its token is wrong` | copy the token again, from the same page |
+| `can't see channel` | open the invite link it prints and start again. a private channel also has to let the bot in |
+| `there is no role` | copy the role's id again. the bot runs, but that role lets nobody in |
+| `missing from the environment` | add those names to `.env` |
+| `put discord ids in quotes` | `"123"`, not `123` |
+
+## work on it
+
+```bash
+pnpm install
+pnpm test
+```
+
+the tests run the real discord.js against a small fake discord, and the langsmith side against a real local agent server. no accounts or keys needed.
+
+`pnpm dev` runs it from the source. `pnpm typecheck` checks the types. pull requests are welcome.

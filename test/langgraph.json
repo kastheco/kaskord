@@ -1,0 +1,1 @@
+{ "node_version": "22", "dependencies": ["."], "graphs": { "agent": "./graph.ts:agent", "approver": "./graph.ts:approver" }, "env": {} }

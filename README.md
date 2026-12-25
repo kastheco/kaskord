@@ -1,0 +1,120 @@
+<p align="center">
+  <img src="docs/assets/banner.webp" alt="kaskord. five glowing paper lanterns, each with its own face, hang from one red cord over a night sea." width="100%">
+</p>
+
+<h3 align="center">a discord front end for your langsmith agents and warp factories.</h3>
+
+<p align="center">
+  <a href="#-start">start</a> ·
+  <a href="#-langsmith">langsmith</a> ·
+  <a href="#-warp">warp</a> ·
+  <a href="#-your-own-agent">your own agent</a> ·
+  <a href="docs/guide.md">guide</a>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/demo-still.webp">
+    <img src="docs/assets/demo.webp" alt="ana tags @helper to refund a broken order. helper opens a thread, says what it found and asks to refund $42. carl clicks approve and it's done. ana asks a follow-up without a tag, and helper answers." width="100%">
+  </picture>
+</p>
+
+<table>
+  <tr>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/assets/faces.webp" alt="three lanterns side by side: a sly fox, a grinning one and a one-eyed one" width="100%"><br>
+      <strong>every agent is somebody</strong><br>
+      its own name, face and channels. one cord holds them all.
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/assets/asks.webp" alt="the fox lantern above a green check button and a red cross button, with a finger pressing the green one" width="100%"><br>
+      <strong>it asks, you click</strong><br>
+      questions and approvals arrive as buttons, right in the thread.
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/assets/quiet.webp" alt="the sleepy lantern, its thoughts tucked behind a folding fan" width="100%"><br>
+      <strong>answers up front</strong><br>
+      the thinking folds away behind one button, and never pings.
+    </td>
+  </tr>
+</table>
+
+- **tag it once.** it opens a thread, and nobody in there has to tag it again.
+- **"fix that" is enough.** it reads the last few messages before yours, so it knows what "that" is.
+- **names become links.** [show it](docs/guide.md#turn-names-into-links) how you name tickets and PRs, and every `APP-42` it mentions opens the right one.
+- **one small program.** no database, no public address. restart it, and it finds its threads and carries on.
+
+<p align="center"><img src="docs/assets/cord.svg" alt="" width="100%"></p>
+
+## <img src="docs/assets/fox.webp" alt="" width="34" align="top"> start
+
+you need [node](https://nodejs.org) 22 or newer, [pnpm](https://pnpm.io/installation) and a discord server where you can add bots.
+
+**1. make the bot** in discord's [developer portal](https://discord.com/developers/applications). give it a name and a face. under **bot**, copy its token and turn on **message content intent**.
+
+**2. get kaskord.**
+
+```bash
+git clone https://github.com/kastheco/kaskord && cd kaskord
+pnpm install && pnpm build
+```
+
+**3. introduce your bot** in a new file, `kaskord.yaml`. for the ids, turn on developer mode in discord, then right-click a channel, a person or a role.
+
+```yaml
+bots:
+  helper:
+    token: ${DISCORD_TOKEN}
+    channels: ["123456789012345678"]    # where people can tag it
+    people:                             # who it listens to
+      ana: "234567890123456789"
+    roles:                              # and everyone with this role
+      crew: "345678901234567890"
+    owner: ana                          # who it pings when it has a question
+    agent:
+      langsmith:
+        url: https://your-agent.example.langgraph.app
+        api_key: ${LANGSMITH_API_KEY}
+```
+
+**4. light it up.** put the two secrets in `.env` next to it, and start.
+
+```bash
+node dist/main.js
+```
+
+the first time, it prints an invite link. open it, start again, and tag your bot.
+
+<p align="center"><img src="docs/assets/cord.svg" alt="" width="100%"></p>
+
+## <img src="docs/assets/sleepy.webp" alt="" width="34" align="top"> langsmith
+
+works with managed agents, langsmith deployments and any agent server you host. the approvals your agent already asks for become buttons, without a change to its code. [more](docs/guide.md#langsmith)
+
+## <img src="docs/assets/grin.webp" alt="" width="34" align="top"> warp
+
+tag your factory with a bug or an idea, and the thread follows it to the pull request. when the factory needs a decision, it asks there. swap the `agent` part for this. [more](docs/guide.md#warp)
+
+```yaml
+    agent:
+      warp:
+        factory: your-factory-id
+        key: ${WARP_FACTORY_KEY}
+        owner_key: ${WARP_OWNER_KEY}
+```
+
+## <img src="docs/assets/eye.webp" alt="" width="34" align="top"> your own agent
+
+one file with seven functions, and it hangs on the same cord. [here's how](docs/guide.md#connect-something-else)
+
+```yaml
+    agent:
+      custom:
+        file: ./my-agent.mjs
+```
+
+<br>
+
+<p align="center">
+  <sub>presented by <a href="https://kasthe.co">kas</a> · <a href="LICENSE">mit</a></sub>
+</p>

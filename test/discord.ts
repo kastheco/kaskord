@@ -1,0 +1,161 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { WebSocketServer, type WebSocket } from 'ws'
+
+export const guild = '100000000000000001', channel = '100000000000000002', me = '100000000000000003', helpers = '100000000000000004'
+type Any = Record<string, any>
+/** Enough of discord's real protocol to run the real discord.js against it, and to act as a person. */
+export class FakeDiscord {
+  readonly channels = new Map<string, Any>([[channel, { id: channel, type: 0, guild_id: guild, name: 'work', position: 0, permission_overwrites: [] }]])
+  readonly messages = new Map<string, Any[]>()
+  readonly reactions = new Map<string, Set<string>>()
+  readonly private: Any[] = []
+  /** Channels where the bot showed that it is typing. */
+  readonly typing = new Set<string>()
+  /** The roles people have, by their id. */
+  readonly roles = new Map<string, string[]>()
+  modal?: Any
+  commands: Any[] = []
+  requests: string[] = []
+  refuse = false
+  private sockets = new Set<WebSocket>()
+  private seq = 0
+  private last = BigInt(Date.now() - 1420070400000) << 22n
+  private http = createServer((req, res) => void this.serve(req, res))
+  private ws = new WebSocketServer({ server: this.http })
+  async listen() {
+    await new Promise<void>(resolve => this.http.listen(0, '127.0.0.1', resolve))
+    this.ws.on('connection', socket => {
+      this.sockets.add(socket)
+      socket.on('close', () => this.sockets.delete(socket))
+      socket.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 45_000 } }))
+      socket.on('message', raw => {
+        const { op } = JSON.parse(String(raw))
+        if (op === 1) socket.send(JSON.stringify({ op: 11 }))
+        if (op !== 2) return
+        if (this.refuse) return socket.close(4014, 'Disallowed intent(s).')
+        this.dispatch('READY', { v: 10, user: this.user(me, 'builder', true), guilds: [{ id: guild, unavailable: true }], session_id: 's', resume_gateway_url: this.wsUrl, application: { id: me, flags: 0 } }, socket)
+        this.dispatch('GUILD_CREATE', { id: guild, name: 'team', owner_id: '1', roles: [[guild, '@everyone'], [helpers, 'helpers']].map(([id, name], position) => ({ id, name, permissions: '0', position, color: 0 })), emojis: [], stickers: [], features: [], member_count: 2, members: [], channels: [...this.channels.values()].filter(c => c.type === 0), threads: [...this.channels.values()].filter(c => c.type === 11), presences: [], voice_states: [], stage_instances: [], guild_scheduled_events: [], soundboard_sounds: [] }, socket)
+      })
+    })
+  }
+  get port() { return (this.http.address() as AddressInfo).port }
+  get api() { return `http://127.0.0.1:${this.port}/api` }
+  private get wsUrl() { return `ws://127.0.0.1:${this.port}` }
+  close() { for (const socket of this.sockets) socket.terminate(); this.ws.close(); this.http.closeAllConnections(); return new Promise(resolve => this.http.close(resolve)) }
+  id() { return String(this.last += 4194304n) }
+  user(id: string, username: string, bot = false) { return { id, username, global_name: username, discriminator: '0', avatar: null, bot } }
+  dispatch(t: string, d: Any, only?: WebSocket) { for (const socket of only ? [only] : this.sockets) socket.send(JSON.stringify({ op: 0, t, s: ++this.seq, d })) }
+
+  // ---- what a test can see
+  in(id: string) { return this.messages.get(id) ?? [] }
+  get threads() { return [...this.channels.values()].filter(c => c.type === 11) }
+  buttons(message: Any): Any[] { return (message.components ?? []).flatMap((part: Any) => [...part.components ?? [], ...(part.accessory ? [part.accessory] : [])]) }
+  text(message: Any): string { return [message.content, ...(message.components ?? []).flatMap((part: Any) => [part.content, ...(part.components ?? []).map((inner: Any) => inner.content)])].filter(Boolean).join('\n') }
+  /** What the bot shows in a thread, without the grey line about its thinking. */
+  said(id: string) { return this.in(id).filter(message => message.author.bot && message.components?.[0]?.id !== 100).map(message => this.text(message)) }
+  thinking(id: string) { return this.in(id).findLast(message => message.components?.[0]?.id === 100) }
+  marks(message: string) { return [...this.reactions.get(message) ?? []].join('') }
+  // ---- what a person can do
+  erase(where: string, id: string) { this.messages.set(where, this.in(where).filter(message => message.id !== id)) }
+  /** Something the bot put in the channel by itself, without kaskord. */
+  own(content: string) { return this.save(channel, { content, author: this.user(me, 'builder', true) }) }
+  /** The reply button, with the ping turned off. */
+  answer(author: Any, message: Any, content: string) { return this.say(author, message.channel_id, content, { message_reference: { message_id: message.id, channel_id: message.channel_id, guild_id: guild }, referenced_message: message }) }
+  /** Someone opens a thread under a message. */
+  branch(author: Any, message: Any, under = channel) {
+    const thread = { id: message.id, type: 11, guild_id: guild, parent_id: under, owner_id: author.id, name: 'a thread', message_count: 0, member_count: 1, rate_limit_per_user: 0, thread_metadata: { archived: false, auto_archive_duration: 10080, archive_timestamp: new Date().toISOString(), locked: false } }
+    this.channels.set(thread.id, thread); this.dispatch('THREAD_CREATE', { ...thread, newly_created: true })
+    return thread.id as string
+  }
+  drop(thread: string) { const gone = this.channels.get(thread)!; this.channels.delete(thread); this.dispatch('THREAD_DELETE', { id: gone.id, guild_id: guild, parent_id: gone.parent_id, type: 11 }) }
+  say(author: Any, where: string, content: string, extra: Any = {}) {
+    const message = this.save(where, { content, author, ...extra })
+    this.dispatch('MESSAGE_CREATE', { ...message, member: this.member(author) })
+    return message
+  }
+  click(user: Any, message: Any, label: string) {
+    const button = this.buttons(message).find(part => part.label === label)
+    if (!button) throw new Error(`no button "${label}" in ${this.text(message)} [${this.buttons(message).map(part => part.label).join(', ')}]`)
+    this.interact(user, 3, message, { custom_id: button.custom_id, component_type: 2 })
+  }
+  choose(user: Any, message: Any, values: string[]) { this.interact(user, 3, message, { custom_id: this.buttons(message).find(part => part.type === 3)!.custom_id, component_type: 3, values }) }
+  submit(user: Any, message: Any, values: unknown[]) {
+    const { custom_id, components } = this.modal!
+    this.interact(user, 5, message, { custom_id, components: components.map((label: Any, index: number) => ({ type: 18, id: index, component: { type: label.component.type, id: index + 50, custom_id: label.component.custom_id, ...(label.component.type === 22 || label.component.type === 3 ? { values: values[index] } : { value: values[index] }) } })) })
+  }
+  command(user: Any, name: string) { this.interact(user, 2, undefined, { id: '9', name, type: 1 }, channel) }
+  private interact(user: Any, type: number, message: Any | undefined, data: Any, where = message!.channel_id) {
+    const id = this.id()
+    this.dispatch('INTERACTION_CREATE', { id, application_id: me, type, token: id, version: 1, guild_id: guild, channel_id: where, channel: this.channels.get(where), member: { user, permissions: '0', ...this.member(user) }, data, locale: 'en-US', entitlements: [], authorizing_integration_owners: {}, attachment_size_limit: 1, app_permissions: '0', ...(message ? { message } : {}) })
+  }
+
+  private member(user: Any) { return { roles: this.roles.get(user.id) ?? [], joined_at: new Date().toISOString(), deaf: false, mute: false, flags: 0 } }
+  private whole(message: Any) {
+    return { ...message, flags: (message.flags ?? 0) | (this.channels.has(message.id) ? 32 : 0), reactions: [...this.reactions.get(message.id) ?? []].map(name => ({ emoji: { id: null, name }, count: 1, count_details: { burst: 0, normal: 1 }, burst_colors: [], me: true, me_burst: false })) }
+  }
+  private save(where: string, body: Any) {
+    const id = this.id()
+    const message = { id, channel_id: where, guild_id: guild, content: '', components: [], embeds: [], attachments: [], mentions: [...String(body.content ?? '').matchAll(/<@(\d+)>/g)].map(match => this.user(match[1]!, 'x')), mention_roles: [], mention_everyone: false, pinned: false, tts: false, type: 0, timestamp: new Date().toISOString(), edited_timestamp: null, ...body }
+    this.messages.set(where, [...this.in(where), message])
+    return message
+  }
+  private async serve(req: IncomingMessage, res: ServerResponse) {
+    const url = new URL(req.url!, 'http://x')
+    const path = decodeURIComponent(url.pathname.replace(/^\/api\/v10/, ''))
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    const body: Any = raw.startsWith('{') || raw.startsWith('[') ? JSON.parse(raw) : {}
+    this.requests.push(`${req.method} ${path}`)
+    const send = (value: unknown, status = 200) => { res.writeHead(status, value === undefined ? {} : { 'content-type': 'application/json' }); res.end(value === undefined ? undefined : JSON.stringify(value)) }
+    const at = (pattern: RegExp, method = 'GET') => req.method === method ? path.match(pattern) : null
+    let m: RegExpMatchArray | null
+    if (at(/^\/gateway\/bot$/)) return send({ url: this.wsUrl, shards: 1, session_start_limit: { total: 1000, remaining: 1000, reset_after: 0, max_concurrency: 1 } })
+    if (at(/^\/applications\/\d+\/guilds\/\d+\/commands$/, 'PUT')) { this.commands = body as Any[]; return send(this.commands.map(command => ({ id: this.id(), application_id: me, version: '1', default_member_permissions: null, ...command }))) }
+    if ((m = at(/^\/channels\/(\d+)$/))) return this.channels.has(m[1]!) ? send(this.channels.get(m[1]!)) : send({ message: 'Unknown Channel', code: 10003 }, 404)
+    if (at(/^\/guilds\/\d+\/threads\/active$/)) return send({ threads: this.threads, members: [] })
+    if (at(/threads\/archived\/public$/)) return send({ threads: [], members: [], has_more: false })
+    if ((m = at(/^\/channels\/(\d+)\/messages\/(\d+)\/threads$/, 'POST'))) {
+      if (!this.in(m[1]!).some(message => message.id === m![2])) return send({ message: 'Unknown Message', code: 10008 }, 404)
+      if (this.channels.has(m[2]!)) return send({ message: 'A thread has already been created for this message', code: 160004 }, 400)
+      const thread = { id: m[2]!, type: 11, guild_id: guild, parent_id: m[1], owner_id: me, name: body.name, message_count: 0, member_count: 1, rate_limit_per_user: 0, thread_metadata: { archived: false, auto_archive_duration: 10080, archive_timestamp: new Date().toISOString(), locked: false } }
+      this.channels.set(thread.id, thread); this.dispatch('THREAD_CREATE', { ...thread, newly_created: true }); return send(thread, 201)
+    }
+    if ((m = at(/^\/channels\/(\d+)\/typing$/, 'POST'))) { this.typing.add(m[1]!); return send(undefined, 204) }
+    if ((m = at(/^\/channels\/(\d+)\/messages$/, 'POST'))) {
+      const twin = body.enforce_nonce && this.in(m[1]!).find(message => message.nonce === body.nonce)
+      return send(twin || this.save(m[1]!, { ...body, author: this.user(me, 'builder', true) }))
+    }
+    if ((m = at(/^\/channels\/(\d+)\/messages$/))) {
+      const after = url.searchParams.get('after'), before = url.searchParams.get('before'), limit = Number(url.searchParams.get('limit') ?? 50)
+      let list = this.in(m[1]!).filter(message => (!after || BigInt(message.id) > BigInt(after)) && (!before || BigInt(message.id) < BigInt(before)))
+      list = after ? list.slice(0, limit) : list.slice(-limit)
+      return send([...list].reverse().map(message => this.whole(message)))
+    }
+    if ((m = path.match(/^\/channels\/(\d+)\/messages\/(\d+)$/))) {
+      const message = this.in(m[1]!).find(other => other.id === m![2])
+      if (!message) return send({ message: 'Unknown Message', code: 10008 }, 404)
+      if (req.method === 'DELETE') { this.messages.set(m[1]!, this.in(m[1]!).filter(other => other !== message)); return send(undefined, 204) }
+      if (req.method === 'PATCH') Object.assign(message, body)
+      return send(this.whole(message))
+    }
+    if ((m = path.match(/^\/channels\/\d+\/messages\/(\d+)\/reactions\/(.+)\/@me$/))) {
+      const set = this.reactions.get(m[1]!) ?? new Set(); this.reactions.set(m[1]!, set)
+      if (req.method === 'PUT') set.add(m[2]!); else set.delete(m[2]!)
+      return send(undefined, 204)
+    }
+    if (at(/^\/interactions\/\d+\/\d+\/callback$/, 'POST')) { if (body.type === 9) this.modal = body.data; else if (body.type === 4) this.private.push(body.data); return send({ interaction: { id: '1', type: 3 } }) }
+    if (/^\/webhooks\/\d+\/\d+/.test(path)) { this.private.push(body); return send(this.save('0', { ...body, author: this.user(me, 'builder', true) })) }
+    return send({ message: `not faked: ${req.method} ${path}`, code: 0 }, 404)
+  }
+}
+
+export async function until<T>(what: string, check: () => T | undefined | false | null | Promise<T | undefined | false | null>, ms = 15_000): Promise<T> {
+  const end = Date.now() + ms
+  for (;;) {
+    const value = await check()
+    if (value) return value
+    if (Date.now() > end) throw new Error(`waited too long for: ${what}`)
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+}

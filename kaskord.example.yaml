@@ -1,0 +1,37 @@
+# copy this to kaskord.yaml. ${NAMES} are read from the environment, so no secret has to live in this file.
+bots:
+  helper:                                  # also the slash command: /helper
+    token: ${HELPER_DISCORD_TOKEN}
+    channels: ["123456789012345678"]       # where people can tag it. keep discord ids in quotes
+    people:                                # who can use it
+      ana: "234567890123456789"
+      ben: "345678901234567890"
+    roles:                                 # and everyone with one of these roles
+      crew: "456789012345678901"
+    owner: ana                             # gets pinged when a person is needed
+    agent:
+      langsmith:
+        url: https://your-agent.example.langgraph.app
+        assistant: agent                   # the graph or assistant name
+        api_key: ${LANGSMITH_API_KEY}      # or, for managed agents with auth: "backend":
+        # secret: ${MDA_INGRESS_SECRET}
+
+  builder:
+    token: ${BUILDER_DISCORD_TOKEN}
+    channels:
+      - "223456789012345678"               # where it works
+      - id: "123456789012345678"           # it can also be called in here, where people talk with helper
+        inside_threads: true               # tag it in a thread it didn't open
+        hear_bots: true                    # it reads what helper said, too
+        open_in: "223456789012345678"      # its own thread goes there. people here get a link
+    people:
+      ana: "234567890123456789"
+    owner: ana
+    links:                                 # names that become links. leave it out if you don't need it
+      'APP-\d+': https://linear.app/acme/issue/$&
+      '(web|api)#(\d+)': https://github.com/acme/$1/pull/$2
+    agent:
+      warp:
+        factory: your-factory-id
+        key: ${WARP_FACTORY_KEY}           # reads, and speaks for everyone but the owner
+        owner_key: ${WARP_OWNER_KEY}       # used only for what the owner writes or clicks

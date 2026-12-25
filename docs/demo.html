@@ -1,0 +1,55 @@
+<!doctype html><meta charset="utf-8">
+<!-- the source of docs/assets/demo.webp. scripts/film-demo.py screenshots renderAt(seconds) frame by frame. it needs the geist font installed. -->
+<style>
+*{box-sizing:border-box;margin:0}html{background:transparent}body{width:1000px;background:transparent;font:16px/1.42 Geist,Inter,system-ui,sans-serif;color:#f3e9d2}
+#window{position:relative;width:1000px;height:566px;border-radius:22px;overflow:hidden;background:#131737}
+.pane{position:absolute;top:0;bottom:0;left:0;width:1000px;padding:54px 22px 76px;display:flex;flex-direction:column;justify-content:flex-end;overflow:hidden}.bar{position:absolute;z-index:2;top:0;left:0;right:0;height:54px;display:flex;align-items:center;gap:9px;font-weight:600;padding:0 22px;border-bottom:1px solid #262c5a;color:#f3e9d2;background:inherit;white-space:nowrap}
+.box{position:absolute;left:18px;right:18px;bottom:18px;height:44px;border-radius:11px;background:#1e2450;color:#7a83bd;display:flex;align-items:center;padding:0 16px;font-size:15px;white-space:nowrap;overflow:hidden}#thread .box{background:#262c60}.bar span{color:#8089c4;font-weight:500}
+#channel{background:#131737}#thread{left:384px;width:616px;background:#1a1f47;border-left:1px solid #262c5a}
+.m{display:grid;grid-template-columns:42px 1fr;gap:13px;margin-bottom:17px}.a{width:42px;height:42px;border-radius:50%;display:grid;place-items:center;font-weight:700;color:#131737;font-size:18px;overflow:hidden}.a img{width:100%;display:block}
+.n{font-weight:650;line-height:1.25;margin-bottom:2px}.n i{font-style:normal;font-size:10.5px;font-weight:700;background:#d63e28;color:#fff3dc;border-radius:4px;padding:1.5px 5px;margin-left:7px;vertical-align:2px}.n time{color:#7a83bd;font-weight:450;font-size:12.5px;margin-left:8px}
+.at{background:#3c4391;color:#dfe2ff;border-radius:4px;padding:1px 4px;font-weight:550}
+.r{display:inline-flex;gap:6px;align-items:center;background:#262c5a;border:1px solid #434b91;border-radius:9px;padding:2px 9px;font-size:14px;margin-top:7px;font-weight:600;transform-origin:left center}
+.chip{margin-top:10px;background:#1e2450;border:1px solid #2d3468;border-radius:11px;padding:10px 13px;font-size:14.5px}.chip b{display:block;font-weight:600}.chip span{color:#9ea6da;font-size:13px}
+.th{display:flex;align-items:center;justify-content:space-between;color:#98a0d4;font-size:14px;margin:2px 0 8px}.th u{text-decoration:none;background:#2f3672;color:#f3e9d2;border-radius:8px;padding:4px 12px;font-weight:550;font-size:14px}
+.g{margin-top:12px}.b{display:flex;gap:9px;margin-top:9px}.b u{text-decoration:none;background:#2f3672;border-radius:9px;padding:7px 16px;font-weight:600;font-size:15px}.b .p{background:#5b62e0}.b.done u{opacity:.45}.b.done .p{background:#2f8f5f;opacity:1}
+.s{color:#98a0d4;font-size:13.5px;margin-top:7px}
+#hand{position:absolute;left:0;top:0;z-index:9;display:flex;align-items:flex-start;filter:drop-shadow(0 2px 5px #0008)}#hand b{background:#f0b45c;color:#131737;border-radius:9px;padding:2px 9px;font-size:13.5px;margin:17px 0 0 -3px}
+</style>
+<div id="window">
+ <div class="pane" id="channel"><div class="bar"><span>#</span>support</div>
+  <div class="m"><div class="a" style="background:#8fd0c0">b</div><div><div class="n">ben<time>13:40</time></div>the new boxes are here</div></div>
+  <div class="m"><div class="a" style="background:#f0b45c">c</div><div><div class="n">carl<time>13:41</time></div>finally<br><span class="r">📦 3</span></div></div>
+  <div class="m" id="ask"><div class="a" style="background:#f2a9a0">a</div><div><div class="n">ana<time>14:02</time></div><span class="at">@helper</span> refund order 1042, it arrived broken<br><span class="r" id="react"></span>
+   <div class="chip" id="chip"><b>refund order 1042, it arrived broken</b><span id="count"></span></div></div></div>
+  <div class="box">message #support</div>
+ </div>
+ <div class="pane" id="thread"><div class="bar"><span>🧵</span>refund order 1042, it arrived broken</div>
+  <div class="m" id="bot"><div class="a"><img src="assets/fox.webp"></div><div><div class="n">helper<i>APP</i><time>14:02</time></div>
+   <div id="found"><div class="th">💭 thought for 14s<u>show</u></div>found it. sam paid $42 on tuesday, and his photo shows a cracked lid.</div>
+   <div class="g" id="q"><span class="at">@ana</span> can i refund him the $42?<div class="b" id="btn"><u class="p">approve</u><u>reject</u><u>something else</u></div><div class="s" id="who">carl: approve</div></div>
+   <div class="g" id="done">done, he has his $42 back. i emailed him too.</div></div></div>
+  <div class="m" id="more"><div class="a" style="background:#f2a9a0">a</div><div><div class="n">ana<time>14:03</time></div>anyone else with a broken lid?<br><span class="r" id="react2"></span></div></div>
+  <div class="m" id="last"><div class="a"><img src="assets/fox.webp"></div><div><div class="n">helper<i>APP</i><time>14:03</time></div>two more this week, same box. want me to refund them too?</div></div>
+  <div class="box">message the thread, no tag needed</div>
+ </div>
+ <div id="hand"><svg width="25" height="29" viewBox="0 0 25 29"><path d="M3 2l18 15-8.5 1L8 26z" fill="#fff6e3" stroke="#131737" stroke-width="2.2" stroke-linejoin="round"/></svg><b>carl</b></div>
+</div>
+<script>
+const $=id=>document.getElementById(id),ease=x=>x<0?0:x>1?1:1-(1-x)**3,at=(t,s,d=.3)=>ease((t-s)/d)
+const pop=(el,t,s)=>{const k=at(t,s);el.style.display=t<s?'none':'';el.style.opacity=k;el.style.transform=`translateY(${(1-k)*10}px)`}
+const bump=(el,t,s,text)=>{const k=at(t,s,.25);el.style.opacity=k;el.style.transform=`scale(${.6+.4*k})`;el.textContent=text}
+window.length_=12.6
+window.renderAt=t=>{
+ pop($('ask'),t,.4); bump($('react'),t,t<7.4?1.2:7.4,(t<7.4?'👀':'✅')+' 1')
+ const open=at(t,2.9,.45); $('thread').style.transform=`translateX(${(1-open)*640}px)`; $('channel').style.width=1000-616*open+'px'
+ pop($('chip'),t,2.9); $('count').textContent=t<3.9?'1 message':t<7.4?'2 messages':t<8.6?'3 messages':t<10.4?'4 messages':'5 messages'
+ pop($('bot'),t,3.1); pop($('found'),t,3.1); pop($('q'),t,4)
+ const hit=5.75; $('btn').className='b'+(t>=hit?' done':''); pop($('who'),t,hit); pop($('done'),t,7.4)
+ pop($('more'),t,8.6); bump($('react2'),t,t<10.4?9.1:10.4,(t<10.4?'👀':'✅')+' 1'); pop($('last'),t,10.4)
+ const box=document.querySelector('#btn .p'),w=$('window').getBoundingClientRect(); const keep=$('thread').style.transform; $('thread').style.transform='none'; const p=box.getBoundingClientRect(); $('thread').style.transform=keep
+ const k=at(t,4.7,.95),out=at(t,6.4,.5),x=p.left-w.left+p.width*.6,y=p.top-w.top+p.height*.55
+ $('hand').style.transform=`translate(${900+(x-900)*k+out*60}px,${600+(y-600)*k+out*50}px) scale(${1-.12*Math.max(0,1-Math.abs(t-hit)/.13)})`; $('hand').style.opacity=(t>4.65?1:0)*(1-out)
+}
+renderAt(12)
+</script>
