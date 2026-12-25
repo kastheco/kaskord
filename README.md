@@ -2,7 +2,7 @@
   <img src="docs/assets/banner.webp" alt="kaskord. five glowing paper lanterns, each with its own face, hang from one red cord over a night sea." width="100%">
 </p>
 
-<h3 align="center">a discord front end for your langsmith agents and warp factories.</h3>
+<h3 align="center">a discord front end for your langsmith agents and warp factories</h3>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/kaskord"><img src="https://img.shields.io/npm/v/kaskord?style=flat-square&amp;labelColor=131737&amp;color=d63e28&amp;logo=npm" alt="npm version"></a>
