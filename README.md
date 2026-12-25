@@ -17,6 +17,7 @@
   <a href="#-start">start</a> ·
   <a href="#-langsmith">langsmith</a> ·
   <a href="#-warp">warp</a> ·
+  <a href="#-claude-alpha">claude</a> ·
   <a href="#-your-own-agent">your own agent</a> ·
   <a href="docs/guide.md">guide</a>
 </p>
@@ -59,9 +60,13 @@
 
 you need [node](https://nodejs.org) 22 or newer and a discord server where you can add bots.
 
-**1. make the bot** in discord's [developer portal](https://discord.com/developers/applications). give it a name and a face. under **bot**, copy its token and turn on **message content intent**.
+```bash
+npx kaskord init
+```
 
-**2. introduce it** in a new file, `kaskord.yaml`. for the ids, turn on developer mode in discord, then right-click a channel, a person or a role.
+it asks for a [discord bot token](https://discord.com/developers/applications), a channel and your agent, writes `kaskord.yaml`, and starts. no agent yet? it has a small one to play with.
+
+the file is short, so you can also write it yourself:
 
 ```yaml
 bots:
@@ -79,13 +84,7 @@ bots:
         api_key: ${LANGSMITH_API_KEY}
 ```
 
-**3. light it up.** put the two secrets in `.env` next to it, and start.
-
-```bash
-npx kaskord
-```
-
-the first time, it prints an invite link. open it, start again, and tag your bot.
+the two secrets go in `.env` next to it. from then on, it's `npx kaskord`.
 
 <p align="center"><img src="docs/assets/cord.svg" alt="" width="100%"></p>
 
@@ -103,6 +102,18 @@ tag your factory with a bug or an idea, and the thread follows it to the pull re
         factory: your-factory-id
         key: ${WARP_FACTORY_KEY}
         owner_key: ${WARP_OWNER_KEY}
+```
+
+## <img src="docs/assets/grump.webp" alt="" width="34" align="top"> claude (alpha)
+
+each thread is a session of your claude managed agent, and its permission requests become buttons. it's new and hasn't met a real key yet. [try it with yours](docs/guide.md#try-it-with-your-key)
+
+```yaml
+    agent:
+      claude:
+        agent: agent_...
+        environment: env_...
+        key: ${ANTHROPIC_API_KEY}
 ```
 
 ## <img src="docs/assets/eye.webp" alt="" width="34" align="top"> your own agent

@@ -11,7 +11,9 @@ everything the [front page](../README.md) leaves out.
 
 ## run it
 
-the front page has [the first start](../README.md#-start). after that, it's one command:
+`npx kaskord init` sets up a new bot in the folder you're in. it checks the token with discord, turns on **message content intent**, waits while you invite the bot, and writes `kaskord.yaml` and `.env`. it never changes a `kaskord.yaml` that's already there.
+
+after that, it's one command:
 
 ```bash
 npx kaskord

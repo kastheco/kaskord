@@ -1,6 +1,6 @@
 {
   "name": "kaskord",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "a discord front end for your langsmith agents and warp factories",
   "license": "MIT",
   "author": "kas",
