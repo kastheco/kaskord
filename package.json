@@ -1,7 +1,7 @@
 {
   "name": "kaskord",
   "version": "0.2.0",
-  "description": "a discord front end for your hosted agents and software factories, such as langsmith agents and warp.dev",
+  "description": "a discord front end for your hosted agents and factories, such as langsmith agents and warp.dev",
   "license": "MIT",
   "author": "kas",
   "repository": {
