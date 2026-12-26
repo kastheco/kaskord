@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DiscordBot } from '../src/bot.ts'
 import { readConfig } from '../src/config.ts'
-import { channel, FakeDiscord, guild, me, until } from './discord.ts'
+import { attach, channel, FakeDiscord, guild, me, pdf, until } from './discord.ts'
 
 const port = 20_000 + Math.floor(Math.random() * 20_000)
 const url = `http://localhost:${port}`
@@ -155,6 +155,61 @@ it('answers a question once when two people click at the same time', async () =>
   await until('a note for the second one', () => discord.private.find(message => /already/.test(message.content ?? '')))
   expect(discord.in(thread).filter(message => /got "/.test(discord.text(message)))).toHaveLength(1)
 })
+
+it('hands over pdfs as they are and short text as words', async () => {
+  const { id: thread } = discord.say(mia, channel, `<@${me}> hello`, { attachments: [attach('list.csv', 'a,b'), attach('all.zip', 'zip\0')] })
+  expect(discord.text(await find(thread, /you said: <file[^]*hello/))).toContain('<file name="list.csv">\na,b\n</file>')
+  await find(thread, 'i left out `all.zip`. i can only read pictures, pdfs and text up to 100 KB.')
+  const report = { attachments: [attach('report.pdf', pdf(), 'application/pdf')] }
+  const { length } = Buffer.from(pdf()).toString('base64')
+  const got = (type: string, words: string) => until(`${type} with ${words}`, () => discord.in(thread).some(message => message.content === `got [["${type}","report.pdf",${length}],["text","${words}",null]]`))
+  discord.say(mia, thread, 'and this', report)
+  // The words come last, because they say who wrote them.
+  await got('file', 'and this')
+  discord.say(mia, thread, 'are you claude?')
+  await find(thread, /you said: are you claude/)
+  discord.say(mia, thread, 'then read it again', report)
+  await got('document', 'then read it again')
+  discord.say(mia, thread, 'a locked one', { attachments: [attach('locked.pdf', pdf('/Encrypt 5 0 R'))] })
+  await find(thread, "i left out `locked.pdf`. it's locked.")
+  await find(thread, /you said: a locked one/)
+  // A new thread starts with what the last one shows.
+  await until('a check mark', () => discord.marks(thread) === '✅')
+  const { id: other } = discord.say(mia, channel, `<@${me}> and here`, report)
+  await find(other, /^got \[\["document"/)
+}, 60_000)
+
+it('takes no more pictures and pdfs once a thread is full of them', async () => {
+  const big = (name: string) => attach(name, pdf('x'.repeat(7_000_000)), 'application/pdf')
+  const { id: thread } = discord.say(mia, channel, `<@${me}> hello`, { attachments: [big('1.pdf'), big('2.pdf')] })
+  await find(thread, /^got /)
+  discord.say(mia, thread, 'and this', { attachments: [big('3.pdf'), big('4.pdf')] })
+  await find(thread, '📎 i left out `4.pdf`. this thread is full. ask in a new one.')
+}, 60_000)
+
+it('leaves pdfs out when its model has no use for them', async () => {
+  await bot.stop()
+  bot = new DiscordBot((await readConfig(config('agent').replace('assistant: agent', 'assistant: agent, pdfs: false'), { TOKEN: 'x' }))[0]!, { rest: { api: discord.api } })
+  await bot.start()
+  const { id: thread } = discord.say(mia, channel, `<@${me}> hello`, { attachments: [attach('report.pdf', pdf(), 'application/pdf')] })
+  await find(thread, "i left out `report.pdf`. my model can't read pdfs.")
+  await find(thread, /you said: hello/)
+})
+
+it('posts files from its answers and from its tools, once', async () => {
+  const thread = await ask('draw it')
+  await until('the picture', () => discord.files(thread).length)
+  expect(discord.files(thread)).toEqual([{ 'image.png': 'a picture' }])
+  await find(thread, "i couldn't attach `big.pdf`. it's kept somewhere else: https://files.example/big.pdf")
+  await bot.stop(); await launch('approver')
+  const other = await ask('write a report')
+  await find(other, 'results: saved 2 rows')
+  await until('the report', () => discord.files(other).length)
+  expect(discord.files(other)).toEqual([{ 'report.csv': 'a,b' }])
+  await bot.stop(); await launch()
+  await new Promise(resolve => setTimeout(resolve, 4_000))
+  expect([discord.files(thread).length, discord.files(other).length]).toEqual([1, 1])
+}, 40_000)
 
 it('says so when the agent breaks', async () => {
   const thread = await ask('break')

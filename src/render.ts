@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { ButtonStyle, ComponentType, MessageFlags, TextInputStyle } from 'discord.js'
-import type { Ask, Link, Message, Question, Thought } from './agent.ts'
+import { ButtonStyle, ComponentType, MessageFlags, TextInputStyle, type Message as DiscordMessage } from 'discord.js'
+import type { Ask, Link, Made, Message, Question, Thought } from './agent.ts'
 import { clip, hide, lasted, oneLine, pieces, type Format } from './format.ts'
 
 export const hash = (text: string, length = 10) => createHash('sha256').update(text).digest('base64url').slice(0, length)
@@ -72,6 +72,25 @@ export const settled = (parts: Part[], note: string, picked?: number) => ({
     return { ...control, disabled: true, ...(control.type === ComponentType.Button ? { style: action === 'pick' && extra === String(picked) ? ButtonStyle.Success : ButtonStyle.Secondary } : {}) }
   }) }), { type: ComponentType.TextDisplay, content: `-# ${clip(oneLine(note), 500)}` }],
 })
+
+/** Marks what the bot says about files. An agent can write the same words. */
+export const noteId = 101
+export const noted = (lines: string[]) => ({ components: [{ type: ComponentType.TextDisplay, id: noteId, content: clip(lines.join('\n'), 4000) }] })
+export type Left = { name: string; why: string }
+export const leftOut = (what: string, files: Left[]) => files.map(({ name, why }) => `📎 ${what} \`${name}\`. ${why}`)
+/** Where to look for files that aren't here. */
+export const elsewhere = (text: string, page?: Link) => `📎 ${text}${page ? ` [${page.label}](${page.url})` : ''}`
+export const fileKey = (file: Made) => hash(file.id, 12)
+/** Discord keeps this with a file, for people who can't see it. After a restart, the key says which file it is. */
+export const labelled = (name: string, file: Made) => `${name} (${fileKey(file)})`
+/** What a thread shows about files: the keys of those that are there, and the names in the notes. */
+export function filesIn(messages: DiscordMessage[]) {
+  const notes = messages.flatMap(message => message.components.map(part => part.toJSON() as unknown as Part)).filter(part => part.id === noteId)
+  return {
+    keys: new Set(messages.flatMap(message => [...message.attachments.values()]).flatMap(file => file.description?.match(/\(([\w-]{12})\)$/)?.[1] ?? [])),
+    names: new Set(notes.flatMap(note => [...note.content!.matchAll(/`([^`]+)`/g)].map(match => match[1]!))),
+  }
+}
 
 /** Marks the messages below, so they are not taken for questions after a restart. */
 export const thinkingId = 100

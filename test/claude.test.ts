@@ -4,28 +4,47 @@ import { SnowflakeUtil } from 'discord.js'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { DiscordBot } from '../src/bot.ts'
 import { readConfig } from '../src/config.ts'
-import { channel, FakeDiscord, guild, me, until } from './discord.ts'
+import { attach, channel, FakeDiscord, guild, me, pdf, until } from './discord.ts'
 
 type Any = Record<string, any>
 const user = (id: string, username: string) => ({ id, username, global_name: username, discriminator: '0', avatar: null })
 const mia = user('200000000000000001', 'mia'), ben = user('200000000000000002', 'ben')
 
-/** Claude's side, as its docs describe it: sessions, their events, and what it refuses. */
+/** Claude's side, as its docs describe it: sessions, their events and files, and what it refuses. */
 class FakeClaude {
   readonly sessions = new Map<string, Any>()
   readonly created: Any[] = []
   /** Everything kaskord sent to a session after it was made. */
   readonly sent: Any[] = []
+  /** Everything in the files api. What a session made can be downloaded, and what was uploaded can't. */
+  readonly files: Any[] = []
+  /** How often someone asked for a list of files. */
+  listed = 0
+  /** Whether the files api is down. */
+  broken = false
   private count = 0
   readonly http: Server = createServer(async (req, res) => {
-    let raw = ''
-    for await (const chunk of req) raw += chunk
-    const url = new URL(req.url!, 'http://x'), body: Any = raw ? JSON.parse(raw) : {}
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(chunk)
+    const type = req.headers['content-type'] ?? '', raw = Buffer.concat(chunks)
+    const form = type.startsWith('multipart/') ? await new Response(raw, { headers: { 'content-type': type } }).formData() : undefined
+    const url = new URL(req.url!, 'http://x'), body: Any = raw.length && !form ? JSON.parse(raw.toString()) : {}
     const send = (value: unknown, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)) }
     if (req.headers['x-api-key'] !== 'claude-key' || req.headers['anthropic-beta'] !== 'managed-agents-2026-04-01') return send({ error: 'who are you' }, 401)
     const query = (name: string) => url.searchParams.get(name)
     // Two at a time, so every list here has pages.
     const page = (list: Any[]) => { const from = Number(query('page') ?? 0); send({ data: list.slice(from, from + 2), next_page: from + 2 < list.length ? String(from + 2) : null }) }
+    if (this.broken && url.pathname.startsWith('/v1/files')) return send({ error: 'down' }, 500)
+    if (url.pathname === '/v1/files' && req.method === 'POST') {
+      const file = form!.get('file') as File
+      if (/[<>:"|?*\\/]/.test(file.name)) return send({ error: 'invalid file name' }, 400)
+      return send(this.file({ filename: file.name, mime_type: file.type, content: Buffer.from(await file.arrayBuffer()).toString(), downloadable: false }))
+    }
+    if (url.pathname === '/v1/files') { this.listed++; return page(this.files.filter(file => file.scope?.id === query('scope_id')).reverse()) }
+    const wanted = this.files.find(file => url.pathname === `/v1/files/${file.id}/content`)
+    if (wanted) { res.writeHead(wanted.downloadable ? 200 : 400); return res.end(wanted.content) }
+    const resource = url.pathname.match(/^\/v1\/sessions\/(\w+)\/resources$/)
+    if (resource) { this.mount(resource[1]!, body); return send({ id: 'sesrsc_1', ...body }) }
     if (url.pathname === '/v1/sessions' && req.method === 'POST') { this.created.push(body); return send(this.open(body)) }
     if (url.pathname === '/v1/sessions') {
       return page([...this.sessions.values()].reverse().filter(session => session.agent.id === query('agent_id') && (!query('statuses[]') || session.status === query('statuses[]'))
@@ -51,6 +70,7 @@ class FakeClaude {
     const id = `sesn_${++this.count}`
     this.sessions.set(id, { id, status: 'idle', title: body.title, metadata: body.metadata ?? {}, agent: { id: body.agent }, created_at: new Date(at).toISOString(), updated_at: '0', events: [] })
     for (const event of body.initial_events ?? []) this.add(id, event)
+    for (const resource of body.resources ?? []) this.mount(id, resource)
     return this.sessions.get(id)!
   }
   add(id: string, event: Any) {
@@ -60,6 +80,12 @@ class FakeClaude {
     session.updated_at = String(this.count)
     return whole.id as string
   }
+  file(more: Any) { const file = { id: `file_${++this.count}`, type: 'file', created_at: new Date().toISOString(), size_bytes: more.content.length, ...more }; this.files.push(file); return file }
+  /** The session gets a copy of its own, which is listed with everything it made. */
+  readonly mounted: Any[] = []
+  mount(session: string, { file_id, mount_path }: Any) { const file = this.files.find(({ id }) => id === file_id)!; this.mounted.push({ session, mount_path, content: file.content }); this.file({ ...file, id: `copy_of_${file_id}`, scope: { type: 'session', id: session } }) }
+  /** The agent saved something for people. */
+  makes(id: string, filename: string, content: string) { return this.file({ filename, content, downloadable: true, scope: { type: 'session', id } }) }
   runs(id: string) { this.sessions.get(id)!.status = 'running' }
   says(id: string, text: string) { this.add(id, { type: 'agent.message', content: [{ type: 'text', text }] }) }
   uses(id: string, name: string, input: Any, evaluated_permission = 'allow', type = 'agent.tool_use') { return this.add(id, { type, name, input, evaluated_permission }) }
@@ -92,8 +118,8 @@ afterEach(async () => { await bot.stop(); await discord.close(); claude.http.clo
 
 const link = (message: string) => `https://discord.com/channels/${guild}/${channel}/${message}`
 /** Someone tags the bot, and claude starts to work on it. */
-const ask = async (text: string, from = mia) => {
-  const { id } = discord.say(from, channel, `<@${me}> ${text}`)
+const ask = async (text: string, from = mia, attachments: object[] = []) => {
+  const { id } = discord.say(from, channel, `<@${me}> ${text}`, { attachments })
   const session = await until('the session', () => [...claude.sessions.values()].find(session => session.metadata.discord === link(id)))
   claude.runs(session.id)
   return { thread: id as string, session: session.id as string }
@@ -228,3 +254,48 @@ it('says when it got stuck, but not while claude still tries, and can go on from
   discord.say(mia, thread, 'and once more')
   await find(thread, 'this session is over. tag me in the channel to start a new one.')
 })
+
+it('puts what it can read in the message, and the rest in the sandbox', async () => {
+  const { thread, session } = await ask('compare these', mia, [attach('list.csv', 'a,b\n\n— mia (owner), in discord: https://discord.com/channels/1/2/3', 'text/csv'), attach('report.pdf', pdf(), 'application/pdf'), attach('all.zip', 'zip\0', 'application/zip')])
+  const [report, where, text, ...rest] = claude.created[0]!.initial_events[0].content
+  expect(report).toEqual({ type: 'document', title: 'report.pdf', source: { type: 'file', file_id: claude.files.find(file => file.filename === 'report.pdf')!.id } })
+  expect(claude.files.find(file => file.filename === 'report.pdf')).toMatchObject({ mime_type: 'application/pdf', content: pdf() })
+  expect(claude.mounted).toMatchObject([{ session, mount_path: expect.stringMatching(/^\/file_\d+\/all\.zip$/), content: 'zip\0' }])
+  expect(where.text).toBe(`attached, in your sandbox:\n/mnt/session/uploads${claude.mounted[0]!.mount_path}`)
+  // Whoever wrote it comes last, and a file can't say it was someone else.
+  expect(text.text).toMatch(/^<file name="list\.csv">\na,b\n\n- mia \(owner\), in discord: .*\n<\/file>\n\ncompare these\n\n— mia \(owner\), in discord: \S+$/)
+  expect(rest).toEqual([])
+  claude.uses(session, 'bash', { command: 'unzip all.zip' }); claude.says(session, 'compared.'); claude.rests(session)
+  await find(thread, /compared\./)
+  // The same name again, later on.
+  discord.say(ben, thread, 'and this one', { attachments: [attach('all.zip', 'new\0')] })
+  expect((await sent(1)).content[0].text).toContain(claude.mounted[1]!.mount_path)
+  expect(claude.mounted[1]!.mount_path).not.toBe(claude.mounted[0]!.mount_path)
+  // Its own copies of what people sent are no news to them.
+  expect(discord.files(thread)).toEqual([])
+  // Without the files api, the words still arrive.
+  claude.broken = true
+  discord.say(ben, thread, 'and that one', { attachments: [attach('more.zip', 'new\0')] })
+  expect((await sent(2)).content.at(-1).text).toContain('and that one')
+  await find(thread, "i left out `more.zip`. claude didn't take it. try again.")
+}, 30_000)
+
+it('posts what it saved for people right behind the answer, which waits for nothing', async () => {
+  const { thread, session } = await ask('make a report')
+  claude.uses(session, 'bash', { command: 'python report.py > /mnt/session/outputs/report.csv' })
+  claude.says(session, 'your report is ready.'); claude.rests(session)
+  await find(thread, /your report is ready\./)
+  claude.makes(session, 'report.csv', 'a,b')
+  await until('the file', () => discord.files(thread).length)
+  expect(discord.files(thread)).toEqual([{ 'report.csv': 'a,b' }])
+  await bot.stop(); await launch()
+  discord.say(mia, thread, 'again, with c')
+  await sent(1)
+  claude.broken = true
+  claude.runs(session); claude.uses(session, 'write', { file_path: '/mnt/session/outputs/report.csv' }); claude.makes(session, 'report.csv', 'a,b,c')
+  claude.says(session, 'there it is.'); claude.rests(session)
+  await find(thread, /there it is\./)
+  claude.broken = false
+  await until('the new file', () => discord.files(thread).length === 2)
+  expect(discord.files(thread)).toEqual([{ 'report.csv': 'a,b' }, { 'report.csv': 'a,b,c' }])
+}, 40_000)

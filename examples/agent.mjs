@@ -1,4 +1,4 @@
-// a whole agent for kaskord in one file, to try and to copy. it repeats what you say, and "paint" makes it ask for a colour.
+// a whole agent for kaskord in one file, to try and to copy. it repeats what you say, sends your files back, and "paint" makes it ask for a colour.
 // yours would do the same with an api: kaskord only wants to know what happened.
 //
 //   agent:
@@ -10,10 +10,11 @@ import { randomUUID } from 'node:crypto'
 /** @type {import('kaskord').MakeAgent} */
 export default settings => {
   const jobs = new Map()
-  const say = (job, text) => job.messages.push({ id: randomUUID(), text, thoughts: [] })
+  const say = (job, text, files = []) => job.messages.push({ id: randomUUID(), text, thoughts: [], files })
   const hear = (job, message) => {
     if (/paint/i.test(message.text)) job.asks = [{ id: randomUUID(), questions: [{ text: 'which colour?', options: settings.colours }], links: [] }]
-    else say(job, `${message.from.name} said: ${message.text}`)
+    // load is called when the file is posted, and again if that fails. it can also get the file from somewhere
+    else say(job, `${message.from.name} said: ${message.text}`, message.files.map(({ name, base64 }) => ({ id: randomUUID(), name, load: async () => Buffer.from(base64, 'base64') })))
   }
   return {
     every: 1_000,   // how often kaskord calls read, in milliseconds
@@ -29,6 +30,8 @@ export default settings => {
     },
     // someone wrote more in the thread
     async send(id, message) { hear(jobs.get(id), message) },
+    // why it can't take a file, for people to read. this one takes them all. without it, it only gets pictures
+    refuse(files) { return files.map(() => undefined) },
     // someone answered. picks are positions in the options, text is what they typed instead
     async answer(id, ask, { replies: [reply] }) {
       const job = jobs.get(id)

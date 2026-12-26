@@ -3,7 +3,7 @@ import { crc32, deflateSync } from 'node:zlib'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, onTestFailed, vi } from 'vitest'
 import { DiscordBot } from '../../src/bot.ts'
 import { readConfig } from '../../src/config.ts'
-import { channel, FakeDiscord, me, until } from '../discord.ts'
+import { attach, channel, FakeDiscord, me, until } from '../discord.ts'
 
 /**
  * The real claude, through the real bot, with a small fake discord in between. It needs a key and nothing else:
@@ -17,6 +17,8 @@ const key = process.env.ANTHROPIC_API_KEY ?? ''
 const api = (process.env.ANTHROPIC_BASE_URL ?? 'https://api.anthropic.com').replace(/\/$/, '')
 const model = process.env.KASKORD_TEST_MODEL ?? 'claude-haiku-5-5'
 const slow = 240_000
+/** Nobody else's file has this name, so it can be deleted at the end. */
+const upload = `kaskord-test-${Date.now()}.bin`
 
 type Any = Record<string, any>
 const call = (path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST') => fetch(`${api}/v1/${path}`, {
@@ -67,6 +69,8 @@ afterAll(async () => {
   // What went wrong can be looked up in the console.
   if (failed) console.log(`the sessions are still there: ${sessions.map(session => session.id).join(', ')}`)
   else for (const { id, status } of sessions) if (status !== 'running') await call(`sessions/${id}`, undefined, 'DELETE').catch(error => console.log(error.message))
+  // Uploads stay when their session goes.
+  for (const { id, filename } of (await call('files?limit=100')).data as Any[]) if (filename === upload) await call(`files/${id}`, undefined, 'DELETE').catch(error => console.log(error.message))
   await call(`agents/${agent}/archive`, {})
   await call(`environments/${environment}/archive`, {})
 })
@@ -140,6 +144,21 @@ it('turns a question from a custom tool into buttons', async () => {
 it('sees a picture', async () => {
   const thread = ask('which colour is this picture? one word.', { attachments: [{ id: '1', filename: 'red.png', content_type: 'image/png', size: 200, url: `data:image/png;base64,${red()}` }] })
   await find(thread, /red/i)
+})
+
+it('reads what is attached, in the message and in its sandbox', async () => {
+  // Not text, so it has to go into the sandbox.
+  const thread = ask('two files are attached. you can read the first one right here. for the second one, run cat on its path. then tell me the word in each of them.', { attachments: [attach('first.txt', 'the word is lantern'), attach(upload, 'the word is \0 harbour')] })
+  discord.click(mia, await find(thread, /can i use bash\?/), 'approve')
+  await until('both words', () => discord.said(thread).some(text => /lantern/i.test(text) && /harbour/i.test(text) && !/can i use/.test(text)), slow)
+})
+
+it('sends a file it made, with its answer', async () => {
+  const thread = ask('run this command: echo lantern-$((6*7)) > /mnt/session/outputs/word.txt. then reply with just: saved')
+  discord.click(mia, await find(thread, /can i use bash\?/), 'approve')
+  await find(thread, /^saved/i)
+  await until('the file', () => discord.files(thread).length, slow)
+  expect(discord.files(thread)).toEqual([{ 'word.txt': 'lantern-42\n' }])
 })
 
 it('stops in the middle of something, and can go on', async () => {

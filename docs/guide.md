@@ -3,7 +3,7 @@
 everything the [front page](../README.md) leaves out.
 
 **set it up:** [run it](#run-it) · [the config](#the-config) · [who can do what](#who-can-do-what) · [names into links](#turn-names-into-links)<br>
-**use it:** [ask](#ask) · [answer](#answer) · [stop](#stop) · [what pings](#what-pings) · [what it looks like](#what-it-looks-like)<br>
+**use it:** [ask](#ask) · [files](#files) · [answer](#answer) · [stop](#stop) · [what pings](#what-pings) · [what it looks like](#what-it-looks-like)<br>
 **connect it:** [langsmith](#langsmith) · [warp](#warp) · [claude (alpha)](#claude-alpha) · [something else](#connect-something-else)<br>
 **good to know:** [limits](#limits) · [when it won't start](#when-it-wont-start) · [work on it](#work-on-it)
 
@@ -45,6 +45,8 @@ what people wrote while it was off goes to the agent then, in order, as if it ha
 for the last two, it tells you.
 
 it goes by its reactions, so it needs the permission to add them.
+
+files made shortly before a restart may not be posted anymore. the thread then names them, because nothing shows for sure whether people got them, and nobody gets a file twice.
 
 in an update, the old copy and the new one can overlap for up to three minutes. in that time the new one waits 8 to 16 seconds before it takes a message, also a "stop", to see if the old one has it. leave a minute between two updates, and keep the machine's clock right.
 
@@ -144,7 +146,7 @@ the reaction on your request shows where it stands:
 
 `/<bot name>` lists everything that's waiting, stuck or running.
 
-along with your words, the agent gets your name, your pictures, the message you replied to, and up to ten messages people wrote in the channel in the hour before.
+along with your words, the agent gets your name, [what you attached](#files), the message you replied to, and up to ten messages people wrote in the channel in the hour before.
 
 ### when people talk to each other
 
@@ -161,7 +163,7 @@ bots:
         decide: true
 ```
 
-a tag, a reply to the bot, a picture, "stop" and the exact text of an option always go through. so does everything when the model is down. what it left out comes along as background with the next message that does go through. an answer to an open question goes alone.
+a tag, a reply to the bot, anything attached, "stop" and the exact text of an option always go through. so does everything when the model is down. what it left out comes along as background with the next message that does go through. an answer to an open question goes alone.
 
 ### without a tag
 
@@ -214,6 +216,29 @@ a dry run logs what it would do, with a link to each message. start with one, an
 in the descriptions you can name what the model sees: `bot`, `open_question`, `earlier` and `new_message`.
 
 for each message, the model's provider gets the text, the name of who wrote it, and up to eight messages from before it with their names. in a thread it also gets the open question. in a channel it gets the channel's name, and nothing older than an hour. channels with neither setting send nothing.
+
+## files
+
+attach up to five at a time, pictures included. each can be up to 7.5 MB, and all of them together 18 MB. the agent only gets what's attached to the messages it gets, not the files in the background it reads.
+
+| you attach | langsmith | claude | warp |
+| --- | --- | --- | --- |
+| png, jpeg, gif, webp | yes | yes | with the first message |
+| a pdf | [if its model reads them](#files-with-langsmith) | yes | no |
+| text up to 100 KB, such as csv, md, json or a log | as part of your message | yes | as part of your message |
+| anything else | no | in its sandbox | no |
+
+a pdf that's locked, damaged or longer than 600 pages is left out, because the agent would fail on it, and on everything you write after it.
+
+a file the agent makes comes right after its answer, and the answer never waits for it. an answer gets its ten newest files, and a line that says how many more there are. how the agent hands them over: [langsmith](#files-with-langsmith), [warp](#warp), [claude](#claude-alpha), [your own](#connect-something-else).
+
+when a thread opens for [work from elsewhere](#work-that-starts-elsewhere), the files from before that stay where they are.
+
+when a file can't be passed on, in either direction, the thread says which one and why. the rest still goes through.
+
+names lose everything but letters, digits, spaces and `. _ - ( )`.
+
+a bot you invited before it could send files may need the permission **attach files**.
 
 ## answer
 
@@ -315,6 +340,26 @@ with an `api_key`, it just works. with a `secret`, or in another region, say whe
 
 langsmith's cloud takes feedback without `project` until february 15, 2027. after that, thumbs need it, with an `api_key` too.
 
+### files with langsmith
+
+a model that can't read pdfs fails on one, and fails again on every later message in that thread, because the pdf is still in it. if yours can't, say so, and the bot leaves them out:
+
+```yaml
+    pdfs: false
+```
+
+claude models with less than a million tokens of context stop at 100 pages for a whole thread. pictures and pdfs stay in the thread, so once it holds 30 MB of them, it takes no more.
+
+to send a file, put a file or image block in the agent's message, or return one as the artifact of a tool. the model never sees an artifact:
+
+```js
+const report = tool(async () => ['the report is attached.', {
+  type: 'file', mimeType: 'text/csv', data: base64, metadata: { filename: 'report.csv' },
+}], { name: 'send_report', schema, responseFormat: 'content_and_artifact' })
+```
+
+in python, it's `mime_type`, `base64` and `filename`. the block needs the file itself. for one with only a `url`, people get the address, because kaskord doesn't fetch what a model points at.
+
 ### your own questions
 
 ```js
@@ -365,6 +410,8 @@ agent:
 
 **what you see.** the first thing said in a thread links to the run in warp. questions, reviews and blocked work from the factory's inbox get a thread, wherever the work started. when the factory wakes up for its own reasons, such as a finished check, you only hear about it if someone's needed or the work is done.
 
+**files.** the factory gets pictures with the first message, and short text as part of any message. warp's docs don't promise more. screenshots and files that its agents upload as artifacts come after the factory's next answer.
+
 ## claude (alpha)
 
 for [claude managed agents](https://platform.claude.com/docs/en/managed-agents/overview). it follows anthropic's docs and is tested against a stand-in, not yet against the real thing.
@@ -383,6 +430,8 @@ agent:
 
 **questions.** give the agent a custom tool whose input has a `question`, and `options` if you like. its calls become questions in the thread, and the answer is the tool's result. calls to your other custom tools are left to the program that runs them.
 
+**files.** tell the agent to save what's for people in `/mnt/session/outputs/`. claude lists a file a few seconds later, so it can come a little after the answer. what people attach, other than pictures and short text, is uploaded to the key's workspace and stays there until you delete it.
+
 **work that starts elsewhere.** put `kaskord: "<bot name>"` in a session's metadata. when that session needs a person, it gets a thread. sessions older than a week are left alone.
 
 ### try it with your key
@@ -393,7 +442,7 @@ corepack enable && pnpm install
 ANTHROPIC_API_KEY=sk-ant-... pnpm test:claude
 ```
 
-no discord needed. it makes a small agent on `claude-haiku-5-5` (`KASKORD_TEST_MODEL` picks another), has eight short conversations with it, says what they cost, and cleans up. if something fails, it prints what happened, without your key, so it can go straight into [an issue](https://github.com/kastheco/kaskord/issues).
+no discord needed. it makes a small agent on `claude-haiku-5-5` (`KASKORD_TEST_MODEL` picks another), has ten short conversations with it, says what they cost, and cleans up. if something fails, it prints what happened, without your key, so it can go straight into [an issue](https://github.com/kastheco/kaskord/issues).
 
 ## connect something else
 
@@ -432,6 +481,8 @@ two rules for ids: they fit in 40 characters, and if `read` gives a `page`, its 
 - `MakeAgent` is the type of the function you export. on node 22.18 or newer, the file can be typescript.
 - `turns` sorts a transcript into answers and thinking.
 - `signed` adds who wrote a message, and `request` calls an api and repeats reads that fail.
+- add a `refuse` function, and `message.files` has what people attach. it gets all files of a message, and returns for each one why it can't take it, or nothing. without it, the agent only gets pictures. `flaw` says what's wrong with a pdf.
+- put `files` on an answer to send some. each has an `id`, a `name` and a `load` function that returns the bytes. if you know when it was made, add `at`, so old files stay out of a thread after a restart. `download` gets them from your own service, up to a size.
 - add a `rate` function, and it hears about 👍 and 👎 on its answers.
 - throw a `Refusal` to show its text in discord. other errors only go to the log.
 
@@ -441,8 +492,8 @@ two rules for ids: they fit in 40 characters, and if `read` gives a `page`, its 
 
 | | |
 | --- | --- |
-| pictures | png, jpeg, gif and webp, up to 8 MB, five at a time. a warp factory gets only those in the first message |
-| other files | not passed on yet, in either direction |
+| files from people | five at a time, up to 7.5 MB each and 18 MB together. [which kinds](#files) depends on the agent |
+| files from the agent | ten for each answer, up to 20 MB each, because of discord. it tries five times to get and post one |
 | approving with changes | not yet. reject, and say what to change |
 | more than five questions at once | one text field for all of them. more than five approvals at once can't be answered from discord |
 | more than 25 options | listed in the message, and you type the answer |

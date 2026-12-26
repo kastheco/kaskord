@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { called, heading, Refusal, request, said, signed, spaced, turns, type Agent, type Answer, type Ask, type Conversation, type Event, type Incoming } from '../agent.ts'
+import { called, download, flaw, heading, inlined, isImage, isPdf, placed, Refusal, request, said, signed, spaced, textOf, turns, type Agent, type Answer, type Ask, type Attachment, type Conversation, type Event, type Incoming, type Made } from '../agent.ts'
 
 /** A Claude managed agent. Every thread is a session of its own. Alpha: it follows Anthropic's docs, and `pnpm test:claude` tries it for real. */
 export const claudeConfig = z.strictObject({
@@ -26,9 +26,13 @@ const eventSchema = z.object({
   stop_reason: z.object({ type: z.string(), event_ids: z.array(z.string()).optional() }).nullish(),
   error: z.object({ retry_status: z.object({ type: z.string() }).optional() }).nullish(),
 })
+const fileSchema = z.object({ id: z.string(), filename: z.string(), created_at: z.string(), size_bytes: z.number().optional(), downloadable: z.boolean().optional() })
 type Happened = z.infer<typeof eventSchema>
 /** Everything that says how a session went. What its tools gave back can be huge, and nobody reads it here. */
 const types = ['user.message', 'user.interrupt', 'user.tool_confirmation', 'user.custom_tool_result', 'agent.message', 'agent.tool_use', 'agent.mcp_tool_use', 'agent.custom_tool_use', 'session.status_idle', 'session.error']
+/** Claude lists what an agent saved for people a few seconds later, sometimes after the session came to rest. */
+const late = 15_000
+const used = (event: Happened) => /^agent\..*tool_use$/.test(event.type)
 
 const words = z.string().trim().min(1)
 /** What a tool of your own has to look like for a person to answer it. */
@@ -80,12 +84,18 @@ export class ClaudeAgent implements Agent {
   readonly settle = 1_500
   /** Whether a session from elsewhere waited for a person, when it last changed. */
   private readonly checked = new Map<string, { at: string | undefined; waits: boolean }>()
+  /** The files a session made, when it last changed. `final` once nothing can turn up late anymore. */
+  private readonly files = new Map<string, { at: string | undefined; final: boolean; found: Made[] }>()
+  /** Sessions whose files it is asking for. */
+  private readonly listing = new Map<string, Promise<void>>()
+  /** The ids of what people attached. */
+  private readonly uploads = new WeakMap<Attachment, string>()
   constructor(private readonly config: z.infer<typeof claudeConfig>, private readonly name: string) {}
 
-  private call(path: string, body?: unknown) {
-    return request(`${this.config.url.replace(/\/$/, '')}/v1/sessions${path}`, {
-      method: body === undefined ? 'GET' : 'POST', headers: { 'x-api-key': this.config.key, 'anthropic-version': '2026-10-21', 'anthropic-beta': 'managed-agents-2026-04-01' }, ...(body === undefined ? {} : { body }),
-    })
+  private get headers() { return { 'x-api-key': this.config.key, 'anthropic-version': '2026-10-21', 'anthropic-beta': 'managed-agents-2026-04-01' } }
+  private address(path: string) { return `${this.config.url.replace(/\/$/, '')}/v1${path}` }
+  private call(path: string, body?: unknown, timeout?: number) {
+    return request(this.address(path), { method: body === undefined ? 'GET' : 'POST', headers: this.headers, ...(body === undefined ? {} : { body }), ...(timeout ? { timeout } : {}) })
   }
   /** Goes through the pages of a list until `enough` says so. */
   private async list<T>(path: string, query: URLSearchParams, item: z.ZodType<T>, enough: (found: T[]) => boolean = () => false): Promise<T[]> {
@@ -98,33 +108,56 @@ export class ClaudeAgent implements Agent {
     }
   }
   private sessions(query: Record<string, string>, enough?: (found: z.infer<typeof sessionSchema>[]) => boolean) {
-    return this.list('', new URLSearchParams({ agent_id: this.config.agent, limit: '100', ...query }), sessionSchema, enough)
+    return this.list('/sessions', new URLSearchParams({ agent_id: this.config.agent, limit: '100', ...query }), sessionSchema, enough)
   }
   private async look(id: string) {
     const [session, events] = await Promise.all([
-      this.call(`/${id}`).then(found => sessionSchema.parse(found)),
-      this.list(`/${id}/events`, new URLSearchParams([['limit', '1000'], ...types.map(type => ['types[]', type])]), eventSchema),
+      this.call(`/sessions/${id}`).then(found => sessionSchema.parse(found)),
+      this.list(`/sessions/${id}/events`, new URLSearchParams([['limit', '1000'], ...types.map(type => ['types[]', type])]), eventSchema),
     ])
     // What it hasn't read yet comes last.
     const ordered = [...events.filter(event => event.processed_at), ...events.filter(event => !event.processed_at)]
     return { session, events: ordered, ...standing(session.status, ordered) }
   }
-  private tell(id: string, ...events: object[]) { return this.call(`/${id}/events`, { events }) }
+  private tell(id: string, ...events: object[]) { return this.call(`/sessions/${id}/events`, { events }) }
+  private path(file: Attachment) { return `/${this.uploads.get(file)}/${file.name}` }
+  private resource(file: Attachment) { return { type: 'file', file_id: this.uploads.get(file), mount_path: this.path(file) } }
+  /** Claude reads pdfs and short text in the message itself. Everything else is in the session's sandbox, and the message says where. */
   private message(message: Incoming) {
-    return { type: 'user.message', content: [{ type: 'text', text: signed(message) }, ...message.images.map(image => ({ type: 'image', source: { type: 'base64', media_type: image.type, data: image.base64 } }))] }
+    const [pdfs, others] = [true, false].map(pdf => message.files.filter(file => this.uploads.has(file) && isPdf(file) === pdf)) as [Attachment[], Attachment[]]
+    return { others, event: { type: 'user.message', content: [
+      ...message.images.map(image => ({ type: 'image', source: { type: 'base64', media_type: image.type, data: image.base64 } })),
+      ...pdfs.map(file => ({ type: 'document', title: file.name, source: { type: 'file', file_id: this.uploads.get(file) } })),
+      ...(others.length ? [{ type: 'text', text: `attached, in your sandbox:\n${others.map(file => `/mnt/session/uploads${this.path(file)}`).join('\n')}` }] : []),
+      { type: 'text', text: signed(inlined(message)) },
+    ] } }
+  }
+  /** Files are handed over here already, so one that doesn't make it can't take the words down with it. */
+  refuse(files: Attachment[], id?: string) {
+    return Promise.all(files.map(async file => {
+      if (flaw(file) || isImage(file) || textOf(file) !== undefined) return flaw(file)
+      try {
+        const form = new FormData()
+        form.append('file', new Blob([Buffer.from(file.base64, 'base64')], { type: file.type }), file.name)
+        this.uploads.set(file, z.object({ id: z.string() }).parse(await this.call('/files', form, 60_000)).id)
+        if (id && !isPdf(file)) await this.call(`/sessions/${id}/resources`, this.resource(file))
+        return undefined
+      } catch (error) { console.error(`[${this.name}] could not hand over ${file.name}: ${String(error)}`); return "claude didn't take it. try again." }
+    }))
   }
 
   async start(message: Incoming) {
-    return sessionSchema.pick({ id: true }).parse(await this.call('', {
+    const { event, others } = this.message(message)
+    return sessionSchema.pick({ id: true }).parse(await this.call('/sessions', {
       agent: this.config.agent, environment_id: this.config.environment, title: heading(message), metadata: { kaskord: this.name, discord: message.url },
-      ...(this.config.vaults ? { vault_ids: this.config.vaults } : {}), initial_events: [this.message(message)],
+      ...(this.config.vaults ? { vault_ids: this.config.vaults } : {}), ...(others.length ? { resources: others.map(file => this.resource(file)) } : {}), initial_events: [event],
     })).id
   }
   async send(id: string, message: Incoming) {
     const { asked, over } = await this.look(id)
     if (over) throw new Refusal('this session is over. tag me in the channel to start a new one.')
     if (asked.length) throw new Refusal('i need an answer to the question above first.')
-    await this.tell(id, this.message(message))
+    await this.tell(id, this.message(message).event)
   }
   async answer(id: string, ask: Ask, { replies: [reply] }: Answer) {
     const call = (await this.look(id)).asked.find(call => call.id === ask.id)
@@ -158,13 +191,35 @@ export class ClaudeAgent implements Agent {
     }))
     return waits.flat()
   }
+  /** Only asked when there can be something new, because the files api allows far fewer calls than the rest. Nothing waits for it, except once, to know what was there before. */
+  private async made(session: z.infer<typeof sessionSchema>, events: Happened[], busy: boolean): Promise<Made[]> {
+    const { id, updated_at: at } = session
+    const known = this.files.get(id)
+    if (!known && !events.some(used)) return []
+    if (!this.listing.has(id) && !(known && (busy || (known.final && known.at && known.at === at)))) {
+      const rested = Date.parse(events.findLast(event => event.type === 'session.status_idle')?.processed_at ?? '')
+      const final = !busy && !(Date.now() - rested < late)
+      this.listing.set(id, this.list('/files', new URLSearchParams({ scope_id: id, limit: '1000' }), fileSchema).then(found => {
+        // What people attached is listed as well, but can't be downloaded.
+        this.files.set(id, { at, final, found: found.filter(file => file.downloadable).map(file => ({
+          id: file.id, name: file.filename, at: Date.parse(file.created_at), ...(file.size_bytes === undefined ? {} : { size: file.size_bytes }), load: max => download(this.address(`/files/${file.id}/content`), max, this.headers),
+        })) })
+      }).catch(error => console.error(`[${this.name}] could not list the files of ${id}: ${String(error)}`)).finally(() => this.listing.delete(id)))
+      if (!known) {
+        await Promise.race([this.listing.get(id), new Promise(resolve => setTimeout(resolve, 2_000))])
+        if (!this.files.has(id)) this.files.set(id, { at: undefined, final: false, found: [] })
+      }
+    }
+    return this.files.get(id)?.found ?? []
+  }
   async read(id: string): Promise<Conversation> {
     const { session, events, busy, failed, asked, other } = await this.look(id)
+    const files = await this.made(session, events, busy)
     return {
       title: session.title || 'i have a question', status: busy ? 'working' : asked.length ? 'waiting' : failed ? 'stuck' : 'done',
       page: { label: 'view the session in claude', url: `https://platform.claude.com/workspaces/${this.config.workspace}/agents/sessions/${id}` },
       ...(other ? { step: `waiting for ${spaced(other.event.name ?? 'a tool')}` } : {}),
-      ...turns(events.flatMap(happened), { busy, failed }),
+      ...turns(placed(events, happened, event => event.type === 'user.message' ? event.processed_at : undefined, files), { busy, failed }),
       asks: asked.map(call => ({ id: call.id, questions: [question(call)], links: [] })),
     }
   }

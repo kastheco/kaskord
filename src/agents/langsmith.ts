@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { called, heading, Refusal, request, RequestError, shown, signed, spaced, turns, type Agent, type Answer, type Ask, type Conversation, type Event, type Incoming, type Question, type Rating } from '../agent.ts'
+import { called, flaw, heading, inlined, isImage, isPdf, Refusal, request, RequestError, shown, signed, spaced, textOf, turns, type Agent, type Answer, type Ask, type Attachment, type Conversation, type Event, type Incoming, type Made, type Question, type Rating } from '../agent.ts'
 
 /** Any agent on a LangGraph Agent Server: LangSmith managed agents, LangSmith deployments, or your own server. */
 export const langsmithConfig = z.strictObject({
@@ -16,6 +16,8 @@ export const langsmithConfig = z.strictObject({
     /** The id of the tracing project. LangSmith's cloud refuses feedback without it from february 15, 2027. */
     project: z.uuid().optional(),
   }).optional(),
+  /** Whether its model reads pdfs. One that doesn't fails, and keeps failing for as long as the pdf is in the thread. */
+  pdfs: z.boolean().default(true),
 })
 
 const uuid = (text: string) => createHash('sha256').update(text).digest('hex').replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*$/, '$1-$2-8$3-8$4-$5')
@@ -27,8 +29,16 @@ const threadSchema = z.object({
   interrupts: z.record(z.string(), z.array(interruptSchema)).nullish(),
 })
 const stateSchema = z.object({ created_at: z.string(), values: z.record(z.string(), z.unknown()).nullish() })
-const messageSchema = z.object({ id: z.string().nullish(), type: z.string().optional(), role: z.string().optional(), content: z.unknown(), tool_calls: z.array(z.object({ name: z.string() })).nullish().catch(undefined) })
+const messageSchema = z.object({ id: z.string().nullish(), type: z.string().optional(), role: z.string().optional(), content: z.unknown(), artifact: z.unknown().optional(), tool_calls: z.array(z.object({ name: z.string() })).nullish().catch(undefined) })
 const blockSchema = z.object({ type: z.string(), text: z.string().optional(), thinking: z.string().optional(), reasoning: z.string().optional(), summary: z.array(z.object({ text: z.string() })).optional() })
+const named = z.object({ filename: z.string().optional() }).nullish().catch(undefined)
+/** A file in a message. LangChain spells it differently in javascript, in python and in older versions, and some models bring a spelling of their own. */
+const fileSchema = z.object({
+  type: z.enum(['file', 'image', 'image_url', 'audio', 'video', 'text-plain']), filename: z.string().optional(), metadata: named, extras: named,
+  mimeType: z.string().optional(), mime_type: z.string().optional(), data: z.string().optional(), base64: z.string().optional(), text: z.string().optional(), url: z.string().optional(),
+  image_url: z.union([z.string(), z.object({ url: z.string() }).transform(({ url }) => url)]).optional(), file: z.object({ filename: z.string().optional(), file_data: z.string().optional() }).optional(),
+  source: z.object({ media_type: z.string().optional(), data: z.string().optional(), url: z.string().optional() }).optional(),
+})
 const text = z.string().trim().min(1)
 /** What LangChain's human-in-the-loop middleware asks. JavaScript and python spell it differently. */
 const reviewSchema = z.union([
@@ -78,16 +88,41 @@ function resume(value: unknown, answer: Answer): unknown {
 const pending = (thread: Thread): Interrupt[] => Object.values(thread.interrupts ?? {}).flat()
 const askId = (interrupt: Interrupt, index: number) => interrupt.id ?? `interrupt-${index}`
 
+function filesIn(value: unknown, message: string): Made[] {
+  return (Array.isArray(value) ? value : [value]).flatMap((found, index) => {
+    const block = fileSchema.safeParse(found).data
+    if (!block) return []
+    const link = block.url ?? block.image_url ?? block.file?.file_data ?? block.source?.url ?? ''
+    const inside = link.startsWith('data:') ? link.indexOf(',') : -1
+    const base64 = block.base64 ?? block.data ?? block.source?.data ?? (inside > 0 ? link.slice(inside + 1) : undefined)
+    const type = block.mimeType ?? block.mime_type ?? block.source?.media_type ?? (inside > 0 ? link.slice(5, inside).split(';')[0]! : block.type === 'text-plain' ? 'text/plain' : '')
+    const ending = type === 'text/plain' ? 'txt' : type.split('/')[1]?.split(/[+;]/)[0]
+    const name = block.filename ?? block.metadata?.filename ?? block.extras?.filename ?? block.file?.filename ?? `${block.type.replace(/_url$|-plain$/, '')}${ending ? `.${ending}` : ''}`
+    return [{ id: `${message}:file:${index}`, name, ...(base64 ? { size: Math.floor(base64.length * 3 / 4) } : {}), load: async () => {
+      if (base64) return Buffer.from(base64, 'base64')
+      if (block.text !== undefined) return Buffer.from(block.text)
+      // A model may have made up the address, so nothing is fetched from there.
+      throw new Refusal(/^https?:\/\/[^\s<>`]+$/.test(link) ? `it's kept somewhere else: ${link}` : "the message doesn't have the file itself.")
+    } }]
+  })
+}
+
 /** A message in the agent's state, as what happened. Every model brings its reasoning in its own shape. */
 function happened(message: z.infer<typeof messageSchema>, index: number): Event[] {
   if (message.type === 'human' || message.role === 'user') return [{ type: 'heard', waiting: true }]
+  const id = message.id ?? `message-${index}`
+  const made = (value: unknown) => filesIn(value, id).map(file => ({ type: 'made' as const, file }))
+  // What a tool returns is for the model. Its artifact is for whoever shows the conversation.
+  if (message.type === 'tool' || message.role === 'tool') return made(message.artifact)
   if (message.type !== 'ai' && message.role !== 'assistant') return []
   const blocks = typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : z.array(z.unknown()).catch([]).parse(message.content).flatMap(block => blockSchema.safeParse(block).data ?? [])
   const reasoning = blocks.map(block => block.thinking ?? block.reasoning ?? block.summary?.map(part => part.text).join('\n\n') ?? '').join('\n\n').trim()
   const words = blocks.map(block => block.type === 'text' ? block.text ?? '' : '').join('').trim()
+  const files = made(message.content)
   return [
-    ...(reasoning ? [{ type: 'thought' as const, text: reasoning }] : []),
-    ...(words ? [{ type: 'said' as const, id: message.id ?? `message-${index}`, text: words }] : []),
+    ...(reasoning ? [{ type: 'thought' as const, text: reasoning }] : []), ...files,
+    // A picture can be the whole answer.
+    ...(words || files.length ? [{ type: 'said' as const, id, text: words }] : []),
     ...(message.tool_calls ?? []).map(call => ({ type: 'used' as const, text: spaced(call.name) })),
   ]
 }
@@ -137,11 +172,39 @@ export class LangsmithAgent implements Agent {
     return request(`${this.config.url.replace(/\/$/, '')}${path}`, { method, headers: this.headers, ...(body === undefined ? {} : { body }) })
   }
   private async thread(id: string) { return threadSchema.parse(await this.call(`/threads/${id}`)) }
-  private run(id: string, message: Incoming) {
-    const images = message.images.map(image => ({ type: 'image_url', image_url: { url: `data:${image.type};base64,${image.base64}` } }))
+  private async run(id: string, message: Incoming) {
+    const text = signed(inlined(message))
+    const pdfs = message.files.filter(isPdf)
+    const native = pdfs.length > 0 && await this.claude(id)
+    const blocks = [
+      ...message.images.map(image => ({ type: 'image_url', image_url: { url: `data:${image.type};base64,${image.base64}` } })),
+      ...pdfs.map(({ name, base64 }) => native ? { type: 'document', title: name, source: { type: 'base64', media_type: 'application/pdf', data: base64 } }
+        : { type: 'file', source_type: 'base64', mime_type: 'application/pdf', data: base64, metadata: { filename: name, title: name } }),
+    ]
     return this.call(`/threads/${id}/runs`, {
       assistant_id: this.config.assistant, multitask_strategy: 'enqueue', metadata: { discord_user: message.from.id },
-      input: { messages: [{ role: 'user', content: images.length ? [{ type: 'text', text: signed(message) }, ...images] : signed(message) }] },
+      input: { messages: [{ role: 'user', content: blocks.length ? [...blocks, { type: 'text', text }] : text }] },
+    })
+  }
+  /**
+   * Whether claude writes the answers. LangChain has one way to write a pdf that works in both languages and with every model, but in javascript, claude gets it twice.
+   * Claude's own way arrives once, and no other model knows it. Every answer says who wrote it: the last one here, or else in one of the bot's newest threads.
+   */
+  private async claude(id: string) {
+    const wrote = (values: Thread['values']) => z.array(z.object({ response_metadata: z.object({ model_provider: z.string() }) }).nullable().catch(null)).catch([]).parse(values?.messages).findLast(Boolean)?.response_metadata.model_provider
+    const here = wrote((await this.thread(id)).values)
+    // The newest one is this one.
+    const others = here ? [] : z.array(threadSchema.pick({ values: true })).parse(await this.call('/threads/search', { metadata: { kaskord: this.name }, status: 'idle', sort_by: 'updated_at', sort_order: 'desc', limit: 3, select: ['values'] }))
+    return (here ?? others.map(({ values }) => wrote(values)).find(Boolean)) === 'anthropic'
+  }
+  async refuse(files: Attachment[], id?: string) {
+    const stays = (file: Attachment) => isImage(file) || isPdf(file)
+    // Pictures and pdfs stay in the thread, and its model gets all of them every time.
+    let room = 30_000_000 - (id && files.some(stays) ? JSON.stringify((await this.thread(id)).values?.messages ?? []).length : 0)
+    return files.map(file => {
+      if (isPdf(file) && !this.config.pdfs) return "my model can't read pdfs."
+      if (!stays(file)) return textOf(file) === undefined ? `i can only read pictures, ${this.config.pdfs ? 'pdfs ' : ''}and text up to 100 KB.` : undefined
+      return flaw(file) ?? ((room -= file.base64.length) < 0 ? 'this thread is full. ask in a new one.' : undefined)
     })
   }
 

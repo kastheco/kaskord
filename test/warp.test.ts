@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DiscordBot } from '../src/bot.ts'
 import { readConfig } from '../src/config.ts'
-import { channel, FakeDiscord, guild, me, until } from './discord.ts'
+import { attach, channel, FakeDiscord, guild, me, pdf, png, until } from './discord.ts'
 
 const mia = { id: '200000000000000001', username: 'mia', global_name: 'mia', discriminator: '0', avatar: null }
 const ben = { ...mia, id: '200000000000000002', username: 'ben', global_name: 'ben' }
@@ -15,6 +15,8 @@ class FakeWarp {
   talk: Any[] = []
   posts: { path: string; key: string; body: Any }[] = []
   down = false
+  /** What came along with a download. */
+  keys: (string | undefined)[] = []
   rounds = 0
   private clock = Date.now()
   server: Server = createServer(async (req, res) => {
@@ -37,6 +39,9 @@ class FakeWarp {
       return send({ runs: made ? [{ run_id: 'worker-1', root_run_id: 'run-1' }] : [] })
     }
     if (path.endsWith('/task-by-run')) return send(this.task)
+    const artifact = path.match(/^\/agent\/artifacts\/(\w+)$/)?.[1]
+    if (artifact) return send({ artifact_uid: artifact, data: { download_url: `http://${req.headers.host}/storage/${artifact}?signature=x` } })
+    if (path.startsWith('/storage/')) { this.keys.push(req.headers.authorization); return void res.end(`content of ${path.slice(9)}`) }
     if (path.endsWith('/conversation')) return send({ steps: [{ id: 's', messages: this.talk }] })
     return send({}, 404)
   })
@@ -52,6 +57,8 @@ class FakeWarp {
     this.does('call_integration_tool', { name: 'declare_current_task_needs_input', args: {} })
     this.inbox = [{ notification_uid: `note-${this.talk.length}`, factory_task_uid: 'task-1', created_at: this.time(), kind: 'question', title: 'Question', task: { run_id: 'run-1' }, ...extra }]
   }
+  /** One of its workers uploaded something. Warp lists the newest first. */
+  makes(artifact_type: string, data: Any) { this.task.outputs.unshift({ artifact_type, created_at: this.time(), data }) }
   /** Says its last words and goes idle. */
   rests(text?: string) { if (text) this.says(text); this.task.current_run.state = 'SUCCEEDED' }
 }
@@ -139,6 +146,40 @@ it('hears everything in the thread, thinks out loud in one message, and replies'
   expect(discord.text(block)).toMatch(/^-# 💭 thought for \d+s$/)
   expect(discord.said(thread)).toEqual([`on it.\n${link}`, answer.content])
   await until('the eyes are gone', () => discord.marks(question.id) === '')
+})
+
+it('takes pictures with the first message, and only words after that', async () => {
+  const picture = attach('page.png', png, 'image/png')
+  const { id: thread } = discord.say(mia, channel, `<@${me}> build this`, { attachments: [picture, attach('spec.pdf', pdf(), 'application/pdf'), attach('notes.md', 'be quick', 'text/markdown')] })
+  const { body } = await until('the run', () => warp.posts[0])
+  expect(body.attachments).toEqual([{ file_name: 'page.png', mime_type: 'image/png', data: png.toString('base64') }])
+  expect(body.prompt).toMatch(/^<file name="notes\.md">\nbe quick\n<\/file>\n\nbuild this\n\n\(also attached, but not passed on to you: spec\.pdf\)\n\n— mia \(owner\), in discord:/)
+  expect(body.title).toBe('build this')
+  warp.rests('on it.')
+  await find(thread, /on it/)
+  await find(thread, /i left out `spec\.pdf`\. a factory only takes pictures, and text up to 100 KB/)
+  discord.say(ben, thread, 'one more', { attachments: [picture, attach('more.txt', 'and nice')] })
+  await find(thread, /i left out `page\.png`\. a factory only takes pictures with the first message/)
+  const { body: later } = await until('the message', () => warp.posts[1])
+  expect(later.message).toContain('and nice')
+  expect(later.message).toContain('not passed on to you: page.png')
+})
+
+it('posts what its workers uploaded, with the answer that comes next', async () => {
+  const thread = await begin()
+  discord.say(mia, thread, 'show me')
+  await until('it arrived', () => warp.posts.length === 2)
+  warp.makes('SCREENSHOT', { artifact_uid: 'shot', mime_type: 'image/png' })
+  warp.makes('FILE', { artifact_uid: 'film', filepath: 'out/film.mp4', filename: 'film.mp4', mime_type: 'video/mp4', size_bytes: 15 })
+  warp.makes('PULL_REQUEST', { url: 'https://github.com/acme/web/pull/1' })
+  warp.rests('this is how it looks.')
+  await find(thread, /this is how it looks/)
+  await until('the files', () => discord.files(thread).length)
+  expect(discord.files(thread)).toEqual([{ 'screenshot.png': 'content of shot', 'film.mp4': 'content of film' }])
+  // The address is signed, and where it leads is not the api.
+  expect(warp.keys).toEqual([undefined, undefined])
+  await bot.stop(); await launch(); await pause()
+  expect(discord.files(thread)).toHaveLength(1)
 })
 
 it('says what stage long work is in, and keeps its automation to itself', async () => {

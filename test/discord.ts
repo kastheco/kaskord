@@ -24,6 +24,14 @@ export class FakeDiscord {
   requests: string[] = []
   refuse = false
   lag = 0
+  /** What the bot uploaded, by the id of the file. */
+  readonly uploads = new Map<string, Buffer>()
+  /** Whether the bot may attach files, and how big one can be. */
+  mayAttach = true
+  limit = 20 * 1024 * 1024
+  /** How many uploads fail before one works, and how long each one takes. */
+  broken = 0
+  slow = 0
   /** The app behind the bot, and the servers it is in. */
   app: Any = { id: me, flags: 0, owner: { id: '200000000000000001', username: 'mia' } }
   guilds: Any[] = [{ id: guild, name: 'team' }]
@@ -32,7 +40,8 @@ export class FakeDiscord {
   private sockets = new Set<WebSocket>()
   private seq = 0
   private last = BigInt(Date.now() - 1420070400000) << 22n
-  private http = createServer((req, res) => void this.serve(req, res))
+  // A bot that stops in the middle of an upload hangs up.
+  private http = createServer((req, res) => void this.serve(req, res).catch(error => { if (!req.destroyed) throw error }))
   private ws = new WebSocketServer({ server: this.http })
   async listen() {
     await new Promise<void>(resolve => this.http.listen(0, '127.0.0.1', resolve))
@@ -71,6 +80,8 @@ export class FakeDiscord {
   text(message: Any): string { return [message.content, ...(message.components ?? []).flatMap((part: Any) => [part.content, ...(part.components ?? []).map((inner: Any) => inner.content)])].filter(Boolean).join('\n') }
   /** What the bot shows in a thread, without the grey line about its thinking. */
   said(id: string) { return this.in(id).filter(message => message.author.bot && message.components?.[0]?.id !== 100).map(message => this.text(message)) }
+  /** The files the bot posted in a thread, with what is in them. */
+  files(id: string): Record<string, string>[] { return this.in(id).filter(message => message.author.bot && message.attachments.length).map(message => Object.fromEntries(message.attachments.map((file: Any) => [file.filename, this.uploads.get(file.id)!.toString()]))) }
   thinking(id: string) { return this.in(id).findLast(message => message.components?.[0]?.id === 100) }
   marks(message: string) { return [...this.reactions.get(message) ?? []].join('') }
   // ---- what a person can do
@@ -126,10 +137,14 @@ export class FakeDiscord {
   private async serve(req: IncomingMessage, res: ServerResponse) {
     const url = new URL(req.url!, 'http://x')
     const path = decodeURIComponent(url.pathname.replace(/^\/api\/v10/, ''))
-    let raw = ''
-    for await (const chunk of req) raw += chunk
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(chunk)
+    const type = req.headers['content-type'] ?? ''
+    const form = type.startsWith('multipart/') ? await new Response(Buffer.concat(chunks), { headers: { 'content-type': type } }).formData() : undefined
+    const raw = form ? String(form.get('payload_json') ?? '{}') : Buffer.concat(chunks).toString()
     const body: Any = raw.startsWith('{') || raw.startsWith('[') ? JSON.parse(raw) : {}
     const bot = this.who(String(req.headers.authorization ?? ''))
+    const files = [...form?.values() ?? []].filter(value => typeof value !== 'string')
     this.requests.push(`${req.method} ${path}`)
     const send = (value: unknown, status = 200) => { res.writeHead(status, value === undefined ? {} : { 'content-type': 'application/json' }); res.end(value === undefined ? undefined : JSON.stringify(value)) }
     const at = (pattern: RegExp, method = 'GET') => req.method === method ? path.match(pattern) : null
@@ -157,9 +172,23 @@ export class FakeDiscord {
     if ((m = at(/^\/channels\/(\d+)\/typing$/, 'POST'))) { this.typing.add(m[1]!); return send(undefined, 204) }
     if ((m = at(/^\/channels\/(\d+)\/messages$/, 'POST'))) {
       const twin = body.enforce_nonce && this.in(m[1]!).find(message => message.nonce === body.nonce)
-      const message = twin || this.save(m[1]!, { ...body, author: bot })
+      if (files.length && this.slow) await new Promise(resolve => setTimeout(resolve, this.slow))
+      // Nobody waits for it anymore.
+      if (res.destroyed) return
+      if (twin) return send(twin)
+      if (files.length && this.broken > 0) { this.broken--; return send({ message: 'Internal Server Error', code: 0 }, 500) }
+      if (files.length && !this.mayAttach) return send({ message: 'Missing Permissions', code: 50013 }, 403)
+      if (files.some(file => file.size > this.limit)) return send({ message: 'Request entity too large', code: 40005 }, 413)
+      if (!body.content && !body.components && !files.length) return send({ message: 'Cannot send an empty message', code: 50006 }, 400)
+      const attachments = await Promise.all(files.map(async (file, index) => {
+        const id = this.id()
+        this.uploads.set(id, Buffer.from(await file.arrayBuffer()))
+        // It changes the names that don't suit it.
+        return { id, filename: file.name.replaceAll(' ', '_').replace(/[^\w.-]/g, ''), description: body.attachments?.[index]?.description, size: file.size, url: `https://cdn.example/${id}` }
+      }))
+      const message = this.save(m[1]!, { ...body, attachments, author: bot })
       // The bot hears its own messages, too.
-      if (!twin) this.dispatch('MESSAGE_CREATE', message)
+      this.dispatch('MESSAGE_CREATE', message)
       return send(message)
     }
     if ((m = at(/^\/channels\/(\d+)\/messages$/))) {
@@ -189,6 +218,12 @@ export class FakeDiscord {
     return send({ message: `not faked: ${req.method} ${path}`, code: 0 }, 404)
   }
 }
+
+/** Enough of each to be taken for one. */
+export const png = Buffer.from('\x89PNG\r\n\x1a\n a picture', 'latin1')
+export const pdf = (more = '') => `%PDF-1.7\n${more}\nstartxref\n0\n%%EOF`
+/** Something to attach to a message. */
+export const attach = (filename: string, content: string | Buffer, content_type?: string, size = Buffer.byteLength(content)) => ({ id: String(Math.floor(Math.random() * 1e15)), filename, size, url: `data:application/octet-stream;base64,${Buffer.from(content).toString('base64')}`, ...(content_type ? { content_type } : {}) })
 
 export async function until<T>(what: string, check: () => T | undefined | false | null | Promise<T | undefined | false | null>, ms = 15_000): Promise<T> {
   const end = Date.now() + ms

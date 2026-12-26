@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { heading, isSigned, Refusal, RequestError, request, signed, spaced, spelled, turns, type Agent, type Answer, type Ask, type Conversation, type Event, type Incoming, type Person, type Status } from '../agent.ts'
+import { download, heading, inlined, isImage, isSigned, placed, Refusal, RequestError, request, signed, spaced, spelled, textOf, turns, type Agent, type Answer, type Ask, type Attachment, type Conversation, type Event, type Incoming, type Made, type Person, type Status } from '../agent.ts'
 
 export const warpConfig = z.strictObject({
   /** The factory's id, from its web address. */
@@ -21,6 +21,8 @@ const itemSchema = z.object({
   artifacts: z.array(z.object({ url: z.string(), title: z.string().nullish() })).nullish(), task: z.object({ run_id: z.string() }),
 })
 const outputSchema = z.object({ artifact_type: z.string(), data: z.object({ url: z.string(), status: z.string().optional() }) })
+/** Files its agents uploaded, and pictures they took of what they built. */
+const artifactSchema = z.object({ artifact_type: z.enum(['FILE', 'SCREENSHOT']), created_at: z.string(), data: z.object({ artifact_uid: z.string(), filename: z.string().optional(), mime_type: z.string(), size_bytes: z.number().optional() }) })
 const messageSchema = z.object({
   role: z.string(), timestamp: z.string().optional(),
   content: z.array(z.object({ type: z.string(), text: z.string().optional(), message_id: z.string().optional(), name: z.string().optional(), input: z.record(z.string(), z.unknown()).optional() })),
@@ -91,10 +93,23 @@ export class WarpAgent implements Agent {
 
   async start(message: Incoming) {
     const body = {
-      prompt: signed(message), title: heading(message), ticket_ref: `discord:${messageId(message.url)}`, ticket_url: message.url,
-      attachments: message.images.slice(0, 5).map(image => ({ file_name: image.name, mime_type: image.type, data: image.base64 })),
+      prompt: signed(inlined(message)), title: heading(message), ticket_ref: `discord:${messageId(message.url)}`, ticket_url: message.url,
+      attachments: message.images.map(image => ({ file_name: image.name, mime_type: image.type, data: image.base64 })),
     }
     return z.object({ run_id: z.string() }).parse(await this.call(`/factory/${this.config.factory}/runs`, { body, from: message.from })).run_id
+  }
+  /** Pictures are all that warp's docs promise to take. With a later message, they need a step that the docs leave out. */
+  refuse(files: Attachment[], id?: string) {
+    return files.map(file => isImage(file) ? id && 'a factory only takes pictures with the first message.' : textOf(file) === undefined ? 'a factory only takes pictures, and text up to 100 KB.' : undefined)
+  }
+  private made(task: z.infer<typeof taskSchema>): Made[] {
+    return (task.outputs ?? []).flatMap(output => artifactSchema.safeParse(output).data ?? []).map(({ created_at, data }) => ({
+      id: data.artifact_uid, name: data.filename ?? `screenshot.${data.mime_type.split('/')[1] ?? 'png'}`, at: Date.parse(created_at), ...(data.size_bytes === undefined ? {} : { size: data.size_bytes }),
+      load: async max => {
+        const found = z.object({ data: z.object({ download_url: z.string() }) }).parse(await this.call(`/agent/artifacts/${data.artifact_uid}`))
+        return download(found.data.download_url, max)
+      },
+    }))
   }
   /** The factory's workers carry the same ticket, so any run leads to the one it started with. */
   async find(url: string) {
@@ -107,7 +122,7 @@ export class WarpAgent implements Agent {
     await this.call(`/agent/runs/${task.current_run?.run_id ?? id}/followups`, { body: { message }, from })
     delete this.inbox
   }
-  send(id: string, message: Incoming) { return this.tell(id, message.from, signed(message)) }
+  send(id: string, message: Incoming) { return this.tell(id, message.from, signed(inlined(message))) }
   answer(id: string, ask: Ask, answer: Answer) { return this.tell(id, answer.from, signed({ ...answer, text: `Answers to agent questions:\n${spelled(ask, answer)}` })) }
   async stop(id: string, from: Person) {
     try { await this.call(`/factory/${this.config.factory}/tasks/${(await this.task(id)).uid}/cancel`, { body: {}, from }) }
@@ -137,7 +152,7 @@ export class WarpAgent implements Agent {
     const stage = task.blueprint_stage?.split('/').at(-1)
     return {
       title: task.title, status, page: { label: 'view the run in warp', url: `https://platform.warp.dev/${this.config.factory}/runs/${id}` }, ...(stage ? { step: stages[stage] ?? spaced(stage) } : {}),
-      ...turns(messages.flatMap(happened), { busy, failed }),
+      ...turns(placed(messages, happened, message => message.role === 'user' ? message.timestamp : undefined, this.made(task)), { busy, failed }),
       // An open question has no text of its own. The factory asks it in its answer.
       asks: open.filter(item => item.kind !== 'question' || item.questions?.length || item.description).map(item => ({
         id: item.notification_uid,
