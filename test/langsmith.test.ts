@@ -23,7 +23,12 @@ bots:
     owner: mia
     agent: { langsmith: { url: "${url}", assistant: ${assistant} } }
 `
-const launch = async (assistant = 'agent') => { bot = new DiscordBot((await readConfig(config(assistant), { TOKEN: 'x' }))[0]!, { rest: { api: discord.api } }); await bot.start() }
+const launch = async (assistant = 'agent') => {
+  bot = new DiscordBot((await readConfig(config(assistant), { TOKEN: 'x' }))[0]!, { rest: { api: discord.api } })
+  // For a while after a start, it waits for another copy. The behaviour is the same with a shorter wait.
+  Object.assign(bot, { patience: 500 })
+  await bot.start()
+}
 
 beforeAll(async () => {
   vi.spyOn(console, 'error').mockImplementation(() => undefined)
@@ -156,6 +161,19 @@ it('says so when the agent breaks', async () => {
   expect(discord.text(await find(thread, /i got stuck/))).toContain(`<@${mia.id}>`)
   await until('a warning', () => discord.marks(thread) === '⚠️')
 })
+
+it('approves what was approved while it was off, and passes on what was written after that', async () => {
+  await bot.stop(); await launch('approver')
+  const thread = await ask('refund this')
+  await find(thread, /can i use refund/)
+  await bot.stop()
+  discord.say(mia, thread, 'approve')
+  discord.say(mia, thread, 'and tell me when it is done')
+  await launch('approver')
+  await find(thread, /refunded 12/)
+  await until('both are through', () => discord.in(thread).slice(1, 3).every(message => discord.marks(message.id) === ''))
+  expect(discord.said(thread).join()).not.toMatch(/answer to the question above|can't tell/)
+}, 40_000)
 
 it('stops when someone says stop', async () => {
   const thread = await ask('hello there')

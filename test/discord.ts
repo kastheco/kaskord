@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net'
 import { WebSocketServer, type WebSocket } from 'ws'
 
 export const guild = '100000000000000001', channel = '100000000000000002', me = '100000000000000003', helpers = '100000000000000004'
+export const me2 = '100000000000000033'
 type Any = Record<string, any>
 /** Enough of discord's real protocol to run the real discord.js against it, and to act as a person. */
 export class FakeDiscord {
@@ -22,6 +23,7 @@ export class FakeDiscord {
   commands: Any[] = []
   requests: string[] = []
   refuse = false
+  lag = 0
   /** The app behind the bot, and the servers it is in. */
   app: Any = { id: me, flags: 0, owner: { id: '200000000000000001', username: 'mia' } }
   guilds: Any[] = [{ id: guild, name: 'team' }]
@@ -39,11 +41,12 @@ export class FakeDiscord {
       socket.on('close', () => this.sockets.delete(socket))
       socket.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 45_000 } }))
       socket.on('message', raw => {
-        const { op } = JSON.parse(String(raw))
+        const { op, d } = JSON.parse(String(raw))
         if (op === 1) socket.send(JSON.stringify({ op: 11 }))
         if (op !== 2) return
         if (this.refuse) return socket.close(4014, 'Disallowed intent(s).')
-        this.dispatch('READY', { v: 10, user: this.user(me, 'builder', true), guilds: [{ id: guild, unavailable: true }], session_id: 's', resume_gateway_url: this.wsUrl, application: { id: me, flags: 0 } }, socket)
+        const who = this.who(d.token)
+        this.dispatch('READY', { v: 10, user: who, guilds: [{ id: guild, unavailable: true }], session_id: 's', resume_gateway_url: this.wsUrl, application: { id: who.id, flags: 0 } }, socket)
         this.dispatch('GUILD_CREATE', { id: guild, name: 'team', owner_id: '1', roles: [[guild, '@everyone'], [helpers, 'helpers']].map(([id, name], position) => ({ id, name, permissions: '0', position, color: 0 })), emojis: [], stickers: [], features: [], member_count: 2, members: [], channels: [...this.channels.values()].filter(c => c.type === 0), threads: [...this.channels.values()].filter(c => c.type === 11), presences: [], voice_states: [], stage_instances: [], guild_scheduled_events: [], soundboard_sounds: [] }, socket)
       })
     })
@@ -52,7 +55,12 @@ export class FakeDiscord {
   get api() { return `http://127.0.0.1:${this.port}/api` }
   private get wsUrl() { return `ws://127.0.0.1:${this.port}` }
   close() { for (const socket of this.sockets) socket.terminate(); this.ws.close(); this.http.closeAllConnections(); return new Promise(resolve => this.http.close(resolve)) }
-  id() { return String(this.last += 4194304n) }
+  who(token = '') { return /y$/.test(token) ? this.user(me2, 'ideas', true) : this.user(me, 'builder', true) }
+  /** Ids carry their time. */
+  id() {
+    const now = BigInt(Date.now() - 1420070400000) << 22n
+    return String(this.last = now > this.last ? now : this.last + 4194304n)
+  }
   user(id: string, username: string, bot = false) { return { id, username, global_name: username, discriminator: '0', avatar: null, bot } }
   dispatch(t: string, d: Any, only?: WebSocket) { for (const socket of only ? [only] : this.sockets) socket.send(JSON.stringify({ op: 0, t, s: ++this.seq, d })) }
 
@@ -104,12 +112,12 @@ export class FakeDiscord {
   }
 
   private member(user: Any) { return { roles: this.roles.get(user.id) ?? [], joined_at: new Date().toISOString(), deaf: false, mute: false, flags: 0 } }
-  private whole(message: Any) {
-    return { ...message, flags: (message.flags ?? 0) | (this.channels.has(message.id) ? 32 : 0), reactions: [...this.reactions.get(message.id) ?? []].map(name => ({ emoji: { id: null, name }, count: 1, count_details: { burst: 0, normal: 1 }, burst_colors: [], me: true, me_burst: false })) }
+  private whole(message: Any, viewer = me) {
+    return { ...message, flags: (message.flags ?? 0) | (this.channels.has(message.id) ? 32 : 0), reactions: [...this.reactions.get(message.id) ?? []].map(entry => entry.includes('|') ? entry.split('|') : [me, entry]).map(([by, name]) => ({ emoji: { id: null, name }, count: 1, count_details: { burst: 0, normal: 1 }, burst_colors: [], me: by === viewer, me_burst: false })) }
   }
   private save(where: string, body: Any) {
     const id = this.id()
-    const message = { id, channel_id: where, guild_id: guild, content: '', components: [], embeds: [], attachments: [], mentions: [...String(body.content ?? '').matchAll(/<@(\d+)>/g)].map(match => this.user(match[1]!, 'x', match[1] === me)), mention_roles: [], mention_everyone: false, pinned: false, tts: false, type: 0, timestamp: new Date().toISOString(), edited_timestamp: null, ...body }
+    const message = { id, channel_id: where, guild_id: guild, content: '', components: [], embeds: [], attachments: [], mentions: [...String(body.content ?? '').matchAll(/<@(\d+)>/g)].map(match => this.user(match[1]!, 'x', match[1] === me || match[1] === me2)), mention_roles: [], mention_everyone: false, pinned: false, tts: false, type: 0, timestamp: new Date().toISOString(), edited_timestamp: null, ...body }
     this.messages.set(where, [...this.in(where), message])
     this.users.set(body.author.id, body.author)
     if (this.channels.has(where)) this.channels.get(where)!.last_message_id = message.id
@@ -121,6 +129,7 @@ export class FakeDiscord {
     let raw = ''
     for await (const chunk of req) raw += chunk
     const body: Any = raw.startsWith('{') || raw.startsWith('[') ? JSON.parse(raw) : {}
+    const bot = this.who(String(req.headers.authorization ?? ''))
     this.requests.push(`${req.method} ${path}`)
     const send = (value: unknown, status = 200) => { res.writeHead(status, value === undefined ? {} : { 'content-type': 'application/json' }); res.end(value === undefined ? undefined : JSON.stringify(value)) }
     const at = (pattern: RegExp, method = 'GET') => req.method === method ? path.match(pattern) : null
@@ -142,13 +151,13 @@ export class FakeDiscord {
     if ((m = at(/^\/channels\/(\d+)\/messages\/(\d+)\/threads$/, 'POST'))) {
       if (!this.in(m[1]!).some(message => message.id === m![2])) return send({ message: 'Unknown Message', code: 10008 }, 404)
       if (this.channels.has(m[2]!)) return send({ message: 'A thread has already been created for this message', code: 160004 }, 400)
-      const thread = { id: m[2]!, type: 11, guild_id: guild, parent_id: m[1], owner_id: me, name: body.name, message_count: 0, member_count: 1, rate_limit_per_user: 0, thread_metadata: { archived: false, auto_archive_duration: 10080, archive_timestamp: new Date().toISOString(), locked: false } }
+      const thread = { id: m[2]!, type: 11, guild_id: guild, parent_id: m[1], owner_id: bot.id, name: body.name, message_count: 0, member_count: 1, rate_limit_per_user: 0, thread_metadata: { archived: false, auto_archive_duration: 10080, archive_timestamp: new Date().toISOString(), locked: false } }
       this.channels.set(thread.id, thread); this.dispatch('THREAD_CREATE', { ...thread, newly_created: true }); return send(thread, 201)
     }
     if ((m = at(/^\/channels\/(\d+)\/typing$/, 'POST'))) { this.typing.add(m[1]!); return send(undefined, 204) }
     if ((m = at(/^\/channels\/(\d+)\/messages$/, 'POST'))) {
       const twin = body.enforce_nonce && this.in(m[1]!).find(message => message.nonce === body.nonce)
-      const message = twin || this.save(m[1]!, { ...body, author: this.user(me, 'builder', true) })
+      const message = twin || this.save(m[1]!, { ...body, author: bot })
       // The bot hears its own messages, too.
       if (!twin) this.dispatch('MESSAGE_CREATE', message)
       return send(message)
@@ -157,20 +166,22 @@ export class FakeDiscord {
       const after = url.searchParams.get('after'), before = url.searchParams.get('before'), limit = Number(url.searchParams.get('limit') ?? 50)
       let list = this.in(m[1]!).filter(message => (!after || BigInt(message.id) > BigInt(after)) && (!before || BigInt(message.id) < BigInt(before)))
       list = after ? list.slice(0, limit) : list.slice(-limit)
-      return send([...list].reverse().map(message => this.whole(message)))
+      return send([...list].reverse().map(message => this.whole(message, bot.id)))
     }
     if ((m = path.match(/^\/channels\/(\d+)\/messages\/(\d+)$/))) {
       const message = this.in(m[1]!).find(other => other.id === m![2])
       if (!message) return send({ message: 'Unknown Message', code: 10008 }, 404)
       if (req.method === 'DELETE') { this.messages.set(m[1]!, this.in(m[1]!).filter(other => other !== message)); return send(undefined, 204) }
       if (req.method === 'PATCH') Object.assign(message, body)
-      return send(this.whole(message))
+      return send(this.whole(message, bot.id))
     }
     if ((m = path.match(/^\/channels\/(\d+)\/messages\/(\d+)\/reactions\/(.+)\/@me$/))) {
       const [, where, id, name] = m as unknown as [string, string, string, string]
+      if (req.method === 'PUT' && this.lag) await new Promise(resolve => setTimeout(resolve, this.lag))
       if (this.untouchable.has(id)) return send({ message: 'Missing Permissions', code: 50013 }, 403)
       const set = this.reactions.get(id) ?? new Set(); this.reactions.set(id, set)
-      if (req.method === 'PUT') { set.add(name); this.emote(this.user(me, 'builder', true), { id, channel_id: where }, name) } else set.delete(name)
+      const entry = bot.id === me ? name : `${bot.id}|${name}`
+      if (req.method === 'PUT') { set.add(entry); this.emote(bot, { id, channel_id: where }, name) } else set.delete(entry)
       return send(undefined, 204)
     }
     if (at(/^\/interactions\/\d+\/\d+\/callback$/, 'POST')) { if (body.type === 9) this.modal = body.data; else if (body.type === 4) this.private.push(body.data); return send({ interaction: { id: '1', type: 3 } }) }

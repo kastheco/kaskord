@@ -36,13 +36,17 @@ it saves nothing. after a restart it finds its threads in discord, asks the agen
 
 what people wrote while it was off goes to the agent then, in order, as if it had just been written. some of it has to be written again:
 
-- anything older than an hour. by then, people have usually moved on or asked somewhere else.
-- a message it may have passed on before it stopped. it never sends one twice, so when in doubt, it leaves it alone.
-- an answer, when that question isn't open anymore, and a "stop", when the agent has said something new since. it tells you about both.
+- anything from before its very first start.
+- anything older than an hour. by then, people have usually moved on or asked somewhere else. where [a model decides](#when-people-talk-to-each-other), a message without a tag counts for ten minutes.
+- a message it may have passed on before it stopped. when in doubt, it leaves it alone.
+- an answer in your own words. only the exact text of an option counts, so "is it down?" never turns into a no.
+- a "stop", when the agent has said something new since.
+
+for the last two, it tells you.
 
 it goes by its reactions, so it needs the permission to add them.
 
-in an update, the old copy and the new one can overlap for up to three minutes. each message still goes through once. in that time the new one takes 3 seconds longer to react, or 8 where [a model decides](#when-people-talk-to-each-other), to see if the old one has it.
+in an update, the old copy and the new one can overlap for up to three minutes. in that time the new one waits 8 to 16 seconds before it takes a message, also a "stop", to see if the old one has it. leave ten seconds between two updates, and keep the machine's clock right.
 
 ## the config
 

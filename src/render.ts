@@ -11,6 +11,8 @@ export const unpack = (id: string) => { const [action = '', conversation = '', k
 /** A part of a message, the way discord sends and stores it. */
 export type Part = { type: number; id?: number; content?: string; custom_id?: string; style?: number; disabled?: boolean; components?: Part[]; accessory?: Part; [more: string]: unknown }
 export const controls = (parts: Part[]) => parts.flatMap(part => [...part.components ?? [], ...(part.accessory ? [part.accessory] : [])]).flatMap(control => control.custom_id ? [{ ...unpack(control.custom_id), closed: control.disabled === true }] : [])
+/** What people could pick, in small letters. */
+export const offered = (parts: Part[]) => parts.flatMap(part => part.components ?? []).flatMap(control => [...(control.custom_id && unpack(control.custom_id).action === 'pick' ? [String(control.label)] : []), ...((control.options as { label: string }[] | undefined) ?? []).map(option => option.label)]).map(label => label.toLowerCase())
 
 type Button = { label: string; id?: string; url?: string; style?: ButtonStyle }
 const rows = (buttons: Button[]): Part[] => {
@@ -118,11 +120,11 @@ export function formModal(id: string, ask: Ask) {
 const bare = (text = '') => withoutPage(text).replace(/\]\([^)]*\)|<[@#t][^>]*>/g, '').replace(/[^\p{L}\p{N}]/gu, '')
 /** The answer that something the bot said is, or is a part of. What it posts by itself is never cut, so that can be longer than a piece. */
 export const answerIn = (messages: Message[], posted: string) => messages.findLast(message => bare(posted) && [message.text, ...pieces(message.text)].some(piece => bare(piece) === bare(posted)))
-/** After a restart, what stands in the thread shows which answers were given. `posted` is what the bot said there, oldest first. */
+/** After a restart, what stands in the thread shows which answers were given. `posted` is what the bot said there, oldest first: the end of an answer, or a whole post of its own. */
 export function caughtUp(messages: Message[], posted: string[]): Set<string> {
   let at = -1
   for (const text of posted) {
-    const found = messages.findIndex((message, index) => index > at && bare(pieces(message.text).at(-1)) === bare(text))
+    const found = messages.findIndex((message, index) => index > at && [message.text, pieces(message.text).at(-1)].some(words => bare(words) === bare(text)))
     if (found >= 0) at = found
   }
   // When none of it is known anymore, only the newest answer can be new.

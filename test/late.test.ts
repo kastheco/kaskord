@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Refusal, type Agent, type Answer, type Ask, type Conversation, type Incoming } from '../src/agent.ts'
 import { DiscordBot } from '../src/bot.ts'
 import { readConfig, type Bot } from '../src/config.ts'
-import { channel, FakeDiscord, guild, helpers, me, until } from './discord.ts'
+import { channel, FakeDiscord, guild, helpers, me, me2, until } from './discord.ts'
 
 const user = (id: string, username: string, bot = false) => ({ id, username, global_name: username, discriminator: '0', avatar: null, bot })
 const mia = user('200000000000000001', 'mia'), ben = user('200000000000000002', 'ben'), zoe = user('200000000000000003', 'zoe'), eve = user('200000000000000004', 'eve')
@@ -37,10 +37,13 @@ class Memory implements Agent {
     if (this.jobs.get(id)!.asks.length) throw new Refusal('answer first.')
     this.hear(id, message)
   }
+  /** How long it still shows a question that was answered. */
+  lingers = 0
   async answer(id: string, ask: Ask, { replies: [reply] }: Answer) {
     this.heard.push(`${ask.id} = ${reply!.text ?? ask.questions[0]!.options[reply!.picks[0]!]}`)
-    Object.assign(this.jobs.get(id)!, { status: 'done', asks: [] })
-    this.say(id, 'thanks.')
+    const done = () => { Object.assign(this.jobs.get(id)!, { status: 'done', asks: [] }); this.say(id, 'thanks.') }
+    if (this.lingers) setTimeout(done, this.lingers)
+    else done()
   }
   async stop(id: string) { this.heard.push('stop'); this.jobs.get(id)!.status = 'done' }
   async read(id: string) { const { status, messages, asks } = this.jobs.get(id)!; return { title: id, status, messages: [...messages], thinking: [], asks: [...asks] } }
@@ -61,6 +64,8 @@ bots:
     owner: mia
     agent: { custom: { file: ./agent.mjs, colours: [red] } }`, {}, 'examples')
   const bot = new DiscordBot({ ...config!, agent, ...more }, { rest: { api: discord.api } })
+  // The behaviour is the same with a shorter wait for the other copy.
+  Object.assign(bot, { patience: 600 })
   bots.push(bot)
   await bot.start()
   return bot
@@ -75,9 +80,11 @@ afterEach(async () => { await Promise.all(bots.map(bot => bot.stop())); await di
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 const tag = (from: Any, text: string, extra: Any = {}, where = channel) => discord.say(from, where, `<@${me}> ${text}`, extra)
 const find = (where: string, text: string | RegExp) => until(`"${text}"`, () => discord.in(where).findLast(message => message.author.bot && discord.text(message).match(text)))
-const hears = (count: number) => until(`${count} messages, not ${JSON.stringify(agent.heard)}`, () => agent.heard.length >= count)
+const hears = (count: number) => until(`${count} messages`, () => agent.heard.length >= count)
 /** Longer than a new copy waits for an older one. */
-const settled = () => pause(3_600)
+const settled = () => pause(1_800)
+/** When something was written, as an id. */
+const ago = (minutes: number) => String(BigInt(Date.now() - minutes * 60_000 - 1420070400000) << 22n)
 /** A thread with an answer in it, and nothing left to do. */
 const begin = async (text = 'paint the door') => {
   const { id } = tag(mia, text)
@@ -98,6 +105,8 @@ it('passes on what was written while it was off, in order, by the usual rules, a
 
   const late = discord.say(mia, thread, 'and the window')
   discord.say(mia, thread, 'the small one')
+  await pause(100) // longer than it collects messages
+  discord.say(mia, thread, 'and the frame')
   discord.say(mia, thread, '👍')
   discord.say(eve, thread, 'can i join?')
   discord.say(mia, thread, `<@${other.id}> what about you?`, { mentions: [other] })
@@ -109,19 +118,19 @@ it('passes on what was written while it was off, in order, by the usual rules, a
   const added = tag(mia, 'more long work', { message_reference: { message_id: long.id, channel_id: channel, guild_id: guild }, referenced_message: long })
 
   bot = await launch()
-  await hears(4)
+  await hears(5)
   await find(thread, 'answer to and the roof')
   await find(channel, 'ask mia to add you.')
   await settled()
-  expect(agent.heard.filter(line => /window|roof/.test(line))).toEqual(['mia: and the window\n\nthe small one', 'ben: and the roof'])
-  expect(agent.heard.filter(line => !/window|roof/.test(line)).sort()).toEqual(['ben: fix the lamp', 'mia: more long work'])
+  expect(agent.heard.filter(line => /window|frame|roof/.test(line))).toEqual(['mia: and the window\n\nthe small one', 'mia: and the frame', 'ben: and the roof'])
+  expect(agent.heard.filter(line => !/window|frame|roof/.test(line)).sort()).toEqual(['ben: fix the lamp', 'mia: more long work'])
   expect(agent.jobs.size).toBe(3)
   expect(discord.marks(late.id)).toBe('')
   expect(discord.marks(added.id)).toBe('👀')
 
   // The answers are there, and the marks are gone from most of them. Two more restarts change nothing.
   for (let round = 0; round < 2; round++) { await bot.stop(); bot = await launch(); await settled() }
-  expect(agent.heard).toHaveLength(4)
+  expect(agent.heard).toHaveLength(5)
   expect(discord.in(channel).filter(message => message.content === 'ask mia to add you.')).toHaveLength(1)
 }, 40_000)
 
@@ -201,6 +210,54 @@ describe('what is stale by now', () => {
     await find(thread, 'answer first.')
     expect(agent.heard).toEqual([])
   })
+  it('passes on an approval alone, whatever was written after it, and waits with that until the answer is in', async () => {
+    const thread = await asked()
+    agent.lingers = 700
+    discord.say(mia, thread, 'red')
+    discord.say(mia, thread, 'and tell me when it is dry')
+    await pause(100)
+    discord.say(ben, thread, 'me too')
+    await launch()
+    await hears(3)
+    expect(agent.heard).toEqual(['which colour? = red', 'mia: and tell me when it is dry', 'ben: me too'])
+  })
+  it('never takes other words for an answer', async () => {
+    const thread = await asked()
+    discord.say(mia, thread, 'is it down?')
+    await pause(100)
+    discord.say(mia, thread, 'blue')
+    await launch()
+    await find(thread, /if it answers the question above, write it again/)
+    await hears(1)
+    expect(agent.heard).toEqual(['which colour? = blue'])
+  })
+  it('passes on what was not an answer, also when a question was settled in the meantime', async () => {
+    const thread = await asked()
+    discord.say(ben, thread, 'please order more brushes')
+    Object.assign(agent.jobs.get('job-0')!, { status: 'done', asks: [] })
+    await launch()
+    await find(thread, 'answer to please order more brushes')
+  })
+  it('leaves chat to people in a thread for work from elsewhere, also when the model is down', async () => {
+    let down = false
+    const decide = { watching: false, idle: async () => { if (down) throw new Error('down'); return true }, pick: async () => undefined } as unknown as NonNullable<Bot['decide']>
+    agent.jobs.set('job-9', { url: 'x', status: 'waiting', messages: [], asks: [{ id: 'deploy?', questions: [{ text: 'can i deploy?', options: [] }], links: [] }] })
+    agent.waiting = async () => ['job-9'] as never[]
+    const read = agent.read.bind(agent)
+    agent.read = async id => ({ ...await read(id), page: { label: 'open', url: `https://example.com/runs/${id}` } })
+    let bot = await launch(', decide: true', { decide })
+    const post = await until('the post', () => discord.in(channel).find(message => message.author.bot))
+    await find(post.id, /can i deploy/)
+    discord.say(ben, post.id, 'are we still on for lunch?')
+    await pause(300)
+    for (down of [false, true]) {
+      await bot.stop()
+      bot = await launch(', decide: true', { decide })
+      await settled()
+    }
+    expect(agent.heard).toEqual([])
+    expect(discord.said(post.id)).toHaveLength(1)
+  })
   it('stops work that is still the same, whatever was written after it', async () => {
     const bot = await launch()
     const thread = await begin()
@@ -208,6 +265,7 @@ describe('what is stale by now', () => {
     await hears(1)
     await bot.stop()
     discord.say(mia, thread, 'stop')
+    await pause(100)
     discord.say(mia, thread, 'try the window')
     await launch()
     await hears(3)
@@ -236,20 +294,40 @@ describe('when it cannot be sure', () => {
     // It is the only one here, so nothing shows when the bot was last there.
     discord.messages.set(thread, [])
     discord.messages.set(channel, [])
-    const ago = (minutes: number) => String(BigInt(Date.now() - minutes * 60_000 - 1420070400000) << 22n)
+    discord.say(ben, channel, 'the lamp is broken', { id: ago(11) })
+    discord.say(mia, channel, 'the bell is broken', { id: ago(9) })
     tag(mia, 'too old', { id: ago(61) })
     tag(mia, 'just in time', { id: ago(59) })
-    bot = await launch()
-    await hears(1)
+    const decide = { watching: false, idle: async () => false, pick: async () => 'builder' } as unknown as NonNullable<Bot['decide']>
+    bot = await launch(', untagged: our apps', { decide })
+    await hears(2)
     await settled()
-    expect(agent.heard).toEqual(['mia: just in time'])
+    // Without a tag, it may have been left to people before, so that counts for ten minutes only.
+    expect(agent.heard).toEqual(['mia: just in time', 'mia: the bell is broken'])
     await bot.stop()
     // Nobody marked this, but the answer that came later shows that it was heard.
     discord.say(mia, thread, 'heard before', { id: ago(30) })
     await launch()
     await settled()
-    expect(agent.heard).toHaveLength(1)
+    expect(agent.heard).toHaveLength(2)
   }, 30_000)
+  it('passes nothing on at its very first start', async () => {
+    tag(mia, 'fix the lamp')
+    await launch()
+    await pause(500)
+    expect(agent.heard).toEqual([])
+  })
+  it('goes on without a thread that it cannot read', async () => {
+    const bot = await launch()
+    const closed = await begin('one'), thread = await begin('two')
+    await bot.stop()
+    discord.say(mia, closed, 'and the window')
+    discord.say(mia, thread, 'and the roof')
+    discord.closed.add(closed)
+    await launch()
+    await hears(1)
+    expect(agent.heard).toEqual(['mia: and the roof'])
+  })
   it('leaves it to people where it may not leave a mark', async () => {
     const bot = await launch()
     const thread = await begin()
@@ -288,6 +366,154 @@ describe('while an older copy is still there', () => {
     await find(thread, 'answer to still there?')
     expect(agent.heard).toHaveLength(4)
   }, 30_000)
+  it('takes everything once when two updates follow each other', async () => {
+    const first = await launch()
+    const thread = await begin()
+    await first.stop()
+    // Both wait for another copy. The older one waits less.
+    Object.assign(await launch(), { began: Date.now() - 60_000 })
+    await launch()
+    tag(ben, 'long work')
+    discord.say(mia, thread, 'and the window')
+    await settled()
+    await pause(500)
+    expect(agent.heard.toSorted()).toEqual(['ben: long work', 'mia: and the window'])
+  })
+  it('takes everything once before there is a thread, and when the agent is slow to look something up', async () => {
+    await launch()
+    const first = tag(mia, 'long first')
+    await until('the eyes', () => discord.marks(first.id) === '👀')
+    await launch()
+    tag(ben, 'long second')
+    const post = discord.own('sales went up')
+    const find = agent.find.bind(agent)
+    agent.find = async url => { await pause(1_500); return find(url) }
+    discord.lag = 100
+    discord.answer(ben, post, 'why? long')
+    await hears(3)
+    await pause(2_500)
+    expect(agent.heard.toSorted()).toEqual(['ben: long second', 'ben: why? long', 'mia: long first'])
+  })
+  it('keeps the mark on what is not answered yet', async () => {
+    const old = await launch()
+    const thread = await begin()
+    discord.say(mia, thread, 'long one')
+    await hears(1)
+    // This one looks so rarely that the first end is news for it when the second message is there.
+    const next = await launch('', { agent: Object.assign(Object.create(agent), { every: 2_500 }) })
+    await pause(300)
+    agent.jobs.get('job-0')!.status = 'done'
+    agent.say('job-0', 'the first end')
+    await find(thread, 'the first end')
+    const second = discord.say(mia, thread, 'long two')
+    await hears(2)
+    await old.stop()
+    await pause(3_500)
+    expect(discord.marks(second.id)).toBe('👀')
+    await next.stop()
+    await launch()
+    await settled()
+    expect(agent.heard).toEqual(['mia: long one', 'mia: long two'])
+  })
+  it('adds a second message to a request it only just started, and not to one that is answered', async () => {
+    const decide = { watching: false, idle: async () => false, pick: async () => 'builder' } as unknown as NonNullable<Bot['decide']>
+    const bot = await launch(', untagged: our apps', { decide })
+    await begin()
+    discord.say(mia, channel, 'long lamp work')
+    await hears(1)
+    await bot.stop()
+    await launch(', untagged: our apps', { decide })
+    discord.say(mia, channel, 'the one in the hall')
+    await hears(2)
+    expect(agent.jobs.size).toBe(2)
+    const request = tag(ben, 'long first')
+    await pause(400)
+    tag(ben, 'and long more', { message_reference: { message_id: request.id, channel_id: channel, guild_id: guild }, referenced_message: request })
+    await hears(4)
+    expect(agent.jobs.size).toBe(3)
+  })
+  it('leaves a message to the bot that has it, whatever the model says when it is asked again', async () => {
+    const ideas = new Memory()
+    const both = async (name: string) => {
+      const decide = { watching: false, idle: async () => false, pick: async () => name } as unknown as NonNullable<Bot['decide']>
+      return [await launch(', untagged: our apps', { decide }), await launch(', untagged: ads', { decide, name: 'ideas', token: 'y', agent: ideas })]
+    }
+    const old = await both('builder')
+    await begin()
+    tag(ben, 'long talk', { content: `<@${me2}> long talk` })
+    await until('the other bot', () => ideas.heard.length)
+    ideas.heard.length = 0
+    const now = await both('ideas')
+    discord.say(mia, channel, 'the lamp ad is broken, long')
+    await hears(1)
+    await settled()
+    for (const bot of [...old, ...now]) await bot.stop()
+    await both('ideas')
+    await settled()
+    expect([agent.heard, ideas.heard]).toEqual([['mia: the lamp ad is broken, long'], []])
+  }, 30_000)
+})
+
+describe('when the agent hangs', () => {
+  const never = () => new Promise<never>(() => undefined)
+  it('still stops, and shuts down', async () => {
+    const bot = await launch()
+    const thread = await begin()
+    agent.send = never
+    discord.say(mia, thread, 'long work')
+    await pause(300)
+    discord.say(mia, thread, 'stop')
+    await until('the stop', () => agent.heard.includes('stop'), 1_000)
+    agent.stop = never
+    discord.say(mia, thread, 'stop')
+    await pause(20)
+    const began = Date.now()
+    await bot.stop()
+    expect(Date.now() - began).toBeLessThan(6_000)
+  })
+  it('goes on with what others asked', async () => {
+    const bot = await launch()
+    await begin()
+    await bot.stop()
+    const start = agent.start.bind(agent)
+    agent.start = message => /^hang/.test(message.text) ? never() : start(message)
+    tag(mia, 'hang')
+    tag(ben, 'fix the lamp')
+    await launch()
+    await hears(1)
+    expect(agent.heard).toEqual(['ben: fix the lamp'])
+  })
+})
+
+it('never joins a picked answer with what comes right after it', async () => {
+  await launch()
+  const thread = await begin()
+  agent.settle = 300
+  agent.ask('job-0', 'which colour?', 'red', 'blue')
+  discord.say(mia, thread, 'pick one')
+  await find(thread, /which colour\?/)
+  await find(thread, 'answer first.')
+  discord.say(mia, thread, 'red')
+  discord.say(mia, thread, 'and tell me when it is dry')
+  await hears(2)
+  expect(agent.heard).toEqual(['which colour? = red', 'mia: and tell me when it is dry'])
+})
+
+it('goes offline when it cannot start', async () => {
+  const bot = launch('', {}, ', "100000000000000099"')
+  await expect(bot).rejects.toThrow("can't see channel")
+  expect(bots[0]!.client.isReady()).toBe(false)
+})
+
+it('does not repeat a long post of its own when someone replies to it', async () => {
+  await launch()
+  const words = `sales went up. ${'a long story. '.repeat(137)}the end`
+  expect(words.length).toBeGreaterThan(1_900)
+  const post = discord.own(words)
+  agent.jobs.set('job-0', { url: `https://discord.com/channels/${guild}/${channel}/${post.id}`, status: 'done', messages: [{ id: 'a', text: words, thoughts: [] }], asks: [] })
+  discord.answer(ben, post, 'why?')
+  await find(post.id, 'answer to why?')
+  expect(discord.said(post.id)).toHaveLength(1)
 })
 
 it('asks the model about late messages without looking up what came before each of them', async () => {

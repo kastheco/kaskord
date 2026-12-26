@@ -74,6 +74,8 @@ ${more}
   Object.assign(config.agent, { every: 100, settle: 100 })
   Object.defineProperty(config.agent, 'items', { value: () => { delete (config.agent as Any).inbox; return Object.getPrototypeOf(config.agent).items.call(config.agent) } })
   bot = new DiscordBot(config, { rest: { api: discord.api } })
+  // For a while after a start, it waits for another copy. The behaviour is the same with a shorter wait.
+  Object.assign(bot, { patience: 500 })
   await bot.start()
 }
 beforeEach(async () => {

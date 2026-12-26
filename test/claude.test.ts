@@ -77,6 +77,8 @@ bots:
     owner: mia
     agent: { claude: { agent: agent_1, environment: env_1, key: claude-key, vaults: [vlt_1], url: "${claude.url}" } }
 `, {}))[0]!, { rest: { api: discord.api } })
+  // For a while after a start, it waits for another copy. The behaviour is the same with a shorter wait.
+  Object.assign(bot, { patience: 500 })
   await bot.start()
 }
 beforeEach(async () => {
