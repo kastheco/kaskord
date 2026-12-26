@@ -11,9 +11,7 @@
   <a href="#-claude-untested">claude (untested)</a> ·
   <a href="#-your-own-agent">your own agent</a> ·
   <a href="docs/guide.md">guide</a>
-</p>
-
-<p align="center">
+  <br><br>
   <a href="https://www.npmjs.com/package/kaskord"><img src="https://img.shields.io/npm/v/kaskord?style=flat-square&amp;labelColor=131737&amp;color=d63e28&amp;logo=npm" alt="npm version"></a>
   <a href="https://github.com/kastheco/kaskord/releases/latest"><img src="https://img.shields.io/github/v/release/kastheco/kaskord?style=flat-square&amp;labelColor=131737&amp;color=d63e28&amp;logo=github" alt="latest release"></a>
   <a href="https://github.com/kastheco/kaskord/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/kastheco/kaskord/ci.yml?branch=main&amp;label=build&amp;style=flat-square&amp;labelColor=131737&amp;logo=githubactions&amp;logoColor=white" alt="build status"></a>
