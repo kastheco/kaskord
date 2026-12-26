@@ -561,8 +561,12 @@ export class DiscordBot {
     return this.bot.people.find(person => person.id === user.id)?.name ?? (taken ? `${user.username}-${user.id.slice(-4)}` : user.username)
   }
   private get stranger() { return `ask ${this.owner.name} to add you.` }
+  /** Discord gives every bot a role with its name, and a tag of that role looks the same as a tag of the bot. */
+  private tagged(message: DiscordMessage) {
+    return message.content.replace(/<@&(\d+)>/g, (found, id: string) => { const bot = message.guild?.roles.cache.get(id)?.tags?.botId; return bot ? `<@${bot}>` : found })
+  }
   private clean(message: DiscordMessage) {
-    return fromDiscord(message.content.replaceAll(new RegExp(`<@!?${this.client.user!.id}>`, 'g'), ''), id => { const user = message.mentions.users.get(id); return user ? this.called(user) : this.everyone.find(person => person.id === id)?.name }, id => {
+    return fromDiscord(this.tagged(message).replaceAll(new RegExp(`<@!?${this.client.user!.id}>`, 'g'), ''), id => { const user = message.mentions.users.get(id); return user ? this.called(user) : this.everyone.find(person => person.id === id)?.name ?? message.guild?.roles.botRoleFor(id)?.name }, id => {
       const channel = this.client.channels.cache.get(id)
       return channel && 'name' in channel ? channel.name ?? undefined : undefined
     })
@@ -588,7 +592,7 @@ export class DiscordBot {
     const last = signs.sort().at(-1) ?? ''
     for (const message of found.sort((a, b) => a.id < b.id ? -1 : 1)) {
       const thread = message.channel.isThread() ? message.channel : undefined
-      const sure = message.content.includes(`<@${me}>`) || message.mentions.repliedUser?.id === me || (thread && !this.bot.channels.find(({ id }) => id === thread.parentId)?.decide)
+      const sure = this.tagged(message).includes(`<@${me}>`) || message.mentions.repliedUser?.id === me || (thread && !this.bot.channels.find(({ id }) => id === thread.parentId)?.decide)
       if (message.id <= last || message.id <= (sure ? oldest : recent) || message.author.bot || message.system || message.hasThread) continue
       this.past.add(message.id)
       this.late.set(message.channelId, [...this.late.get(message.channelId) ?? [], message])
@@ -653,13 +657,15 @@ export class DiscordBot {
   private async take(message: DiscordMessage<true>, thread: ThreadChannel | undefined, place?: Place, post?: DiscordMessage, picked = false): Promise<Tracked | undefined> {
     // The model, or what was written before this, may have taken longer than the other copy needed.
     if (this.elsewhere(message)) return
-    const named = message.content.includes(`<@${this.client.user!.id}>`)
+    const me = this.client.user!.id
+    const tags = [...this.tagged(message).matchAll(/<@(\d+)>/g)].map(([, id]) => id!)
+    const named = tags.includes(me)
     // A bare tag calls that person, and an emoji is for whoever wrote before. Neither is work, or an answer.
     if (!named && !message.attachments.size && wordless(message.content)) return
     // Calling another bot by name is not meant for this one.
-    if (!named && message.mentions.users.some(user => user.bot && user.id !== this.client.user!.id && message.content.includes(`<@${user.id}>`))) return
+    if (!named && tags.some(id => message.mentions.users.get(id)?.bot || message.guild.roles.botRoleFor(id))) return
     // A reply to the bot is meant for it, also with the ping turned off.
-    const tagged = !!post || named || picked || (!place?.open_in && message.mentions.users.has(this.client.user!.id))
+    const tagged = !!post || named || picked || (!place?.open_in && message.mentions.users.has(me))
     // Until the answer is there, adding to a request means replying to it.
     const request = !thread && tagged ? this.tracked.get(message.reference?.messageId ?? '') ?? (picked ? this.fresh(message) : undefined) : undefined
     // Looking up what it is about can take a while, and another copy has to see the mark before that.
@@ -676,7 +682,7 @@ export class DiscordBot {
     if (!item && thread && !post && !place!.inside_threads) { await message.reply('tag me in the channel, and i\'ll open a new thread.'); return }
     if (!item) { await this.begin(message, person, { place: place!, post, thread: post ? undefined : thread, picked }); return }
     if (!this.clean(message) && !message.attachments.size) return
-    const decide = place?.decide && !tagged && message.mentions.repliedUser?.id !== this.client.user!.id ? this.bot.decide : undefined
+    const decide = place?.decide && !tagged && message.mentions.repliedUser?.id !== me ? this.bot.decide : undefined
     if (thread && decide) {
       const idle = this.idle(item, message, decide)
       if (!decide.watching && await idle) { item.aside.push(message); return }

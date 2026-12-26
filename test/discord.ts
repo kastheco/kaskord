@@ -4,6 +4,8 @@ import { WebSocketServer, type WebSocket } from 'ws'
 
 export const guild = '100000000000000001', channel = '100000000000000002', me = '100000000000000003', helpers = '100000000000000004'
 export const me2 = '100000000000000033'
+/** The roles discord makes for the two bots. */
+export const role = '100000000000000005', role2 = '100000000000000006'
 type Any = Record<string, any>
 /** Enough of discord's real protocol to run the real discord.js against it, and to act as a person. */
 export class FakeDiscord {
@@ -56,7 +58,7 @@ export class FakeDiscord {
         if (this.refuse) return socket.close(4014, 'Disallowed intent(s).')
         const who = this.who(d.token)
         this.dispatch('READY', { v: 10, user: who, guilds: [{ id: guild, unavailable: true }], session_id: 's', resume_gateway_url: this.wsUrl, application: { id: who.id, flags: 0 } }, socket)
-        this.dispatch('GUILD_CREATE', { id: guild, name: 'team', owner_id: '1', roles: [[guild, '@everyone'], [helpers, 'helpers']].map(([id, name], position) => ({ id, name, permissions: '0', position, color: 0 })), emojis: [], stickers: [], features: [], member_count: 2, members: [], channels: [...this.channels.values()].filter(c => c.type === 0), threads: [...this.channels.values()].filter(c => c.type === 11), presences: [], voice_states: [], stage_instances: [], guild_scheduled_events: [], soundboard_sounds: [] }, socket)
+        this.dispatch('GUILD_CREATE', { id: guild, name: 'team', owner_id: '1', roles: [[guild, '@everyone'], [helpers, 'helpers'], [role, 'builder', me], [role2, 'ideas', me2]].map(([id, name, bot], position) => ({ id, name, permissions: '0', position, color: 0, ...(bot ? { tags: { bot_id: bot } } : {}) })), emojis: [], stickers: [], features: [], member_count: 2, members: [], channels: [...this.channels.values()].filter(c => c.type === 0), threads: [...this.channels.values()].filter(c => c.type === 11), presences: [], voice_states: [], stage_instances: [], guild_scheduled_events: [], soundboard_sounds: [] }, socket)
       })
     })
   }

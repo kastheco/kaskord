@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DiscordBot } from '../src/bot.ts'
 import { readConfig } from '../src/config.ts'
-import { attach, channel, FakeDiscord, guild, me, pdf, png, until } from './discord.ts'
+import { attach, channel, FakeDiscord, guild, me, pdf, png, until, helpers, role, role2 } from './discord.ts'
 
 const mia = { id: '200000000000000001', username: 'mia', global_name: 'mia', discriminator: '0', avatar: null }
 const ben = { ...mia, id: '200000000000000002', username: 'ben', global_name: 'ben' }
@@ -565,6 +565,25 @@ it('leaves a message in its own thread alone when it calls another bot', async (
   await pause()
   expect(warp.posts).toHaveLength(1)
   discord.say(ben, thread, `<@${helper.id}> <@${me}> both of you`, { mentions: [helper, discord.user(me, 'builder', true)] })
+  await until('it hears that', () => warp.posts.some(post => post.path.endsWith('/followups') && post.body.message.includes('both of you')))
+})
+
+it('takes a tag of its own role as its own, next to the one of another bot', async () => {
+  discord.say(mia, channel, `<@&${role2}> deploy`)
+  discord.say(mia, channel, `<@&${helpers}> deploy`)
+  await pause()
+  expect(warp.posts).toHaveLength(0)
+  discord.say(mia, channel, `<@&${role}> deploy <@&${role2}>`)
+  await until('it starts', () => warp.posts.length)
+  expect(JSON.stringify(warp.posts[0]!.body)).toContain('deploy @ideas')
+})
+
+it('leaves a message in its own thread alone when it tags the role of another bot', async () => {
+  const thread = await begin()
+  discord.say(ben, thread, `<@&${role2}> what do you think?`)
+  await pause()
+  expect(warp.posts).toHaveLength(1)
+  discord.say(ben, thread, `<@&${role2}> <@&${role}> both of you`)
   await until('it hears that', () => warp.posts.some(post => post.path.endsWith('/followups') && post.body.message.includes('both of you')))
 })
 
