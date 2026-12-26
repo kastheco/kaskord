@@ -71,7 +71,7 @@ export async function init({ say, ask }: Talk, { folder = '.', discord = 'https:
   const secrets: Record<string, string> = { [`${name.toUpperCase().replace(/-/g, '_')}_DISCORD_TOKEN`]: token }
   const keep = (key: string, value: string) => { secrets[key] = value; return `\${${key}}` }
   const agents: { name: string; make(): Promise<object> }[] = [
-    { name: 'a claude managed agent (alpha)', make: async () => {
+    { name: 'a claude managed agent (untested)', make: async () => {
       let key = '', found: z.infer<typeof namedSchema>[] | undefined
       const list = async (path: string) => z.object({ data: namedSchema }).parse(await request(`${claude}/v1/${path}?limit=100`, { headers: { 'x-api-key': key, 'anthropic-version': '2026-10-21', 'anthropic-beta': 'managed-agents-2026-04-01' } })).data
       while (!found) {

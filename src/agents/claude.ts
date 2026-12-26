@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { called, download, flaw, heading, inlined, isImage, isPdf, placed, Refusal, request, said, signed, spaced, textOf, turns, type Agent, type Answer, type Ask, type Attachment, type Conversation, type Event, type Incoming, type Made } from '../agent.ts'
 
-/** A Claude managed agent. Every thread is a session of its own. Alpha: it follows Anthropic's docs, and `pnpm test:claude` tries it for real. */
+/** A Claude managed agent. Every thread is a session of its own. Untested: it follows Anthropic's docs, and `pnpm test:claude` tries it for real. */
 export const claudeConfig = z.strictObject({
   /** The agent's id. Sessions always get its latest version. */
   agent: z.string().min(1),

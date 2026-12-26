@@ -17,7 +17,7 @@
   <a href="#-start">start</a> ·
   <a href="#-langsmith">langsmith</a> ·
   <a href="#-warp">warp</a> ·
-  <a href="#-claude-alpha">claude (alpha)</a> ·
+  <a href="#-claude-untested">claude (untested)</a> ·
   <a href="#-your-own-agent">your own agent</a> ·
   <a href="docs/guide.md">guide</a>
 </p>
@@ -51,8 +51,9 @@
 
 - **tag it once.** it opens a thread, and nobody in there has to tag it again.
 - **"fix that" is enough.** it reads the last few messages before yours, so it knows what "that" is.
+- **files go both ways.** attach a [pdf, a picture or a log](docs/guide.md#files), and what the agent makes lands in the thread.
 - **names become links.** [show it](docs/guide.md#turn-names-into-links) how you name tickets and PRs, and every `APP-42` it mentions opens the right one.
-- **one small program.** no database, no public address. restart it, and it finds its threads and carries on.
+- **one small program.** no database, no public address. restart it, and it finds its threads, catches up on what people wrote meanwhile, and carries on.
 
 <p align="center"><img src="docs/assets/cord.svg" alt="" width="100%"></p>
 
@@ -104,7 +105,7 @@ tag your factory with a bug or an idea, and the thread follows it to the pull re
         owner_key: ${WARP_OWNER_KEY}
 ```
 
-## <img src="docs/assets/grump.webp" alt="" width="34" align="top"> claude (alpha)
+## <img src="docs/assets/grump.webp" alt="" width="34" align="top"> claude (untested)
 
 each thread is a session of your claude managed agent, and its permission requests become buttons. it's new and hasn't met a real key yet. [try it with yours](docs/guide.md#try-it-with-your-key)
 

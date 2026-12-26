@@ -4,7 +4,7 @@ everything the [front page](../README.md) leaves out.
 
 **set it up:** [run it](#run-it) · [the config](#the-config) · [who can do what](#who-can-do-what) · [names into links](#turn-names-into-links)<br>
 **use it:** [ask](#ask) · [files](#files) · [answer](#answer) · [stop](#stop) · [what pings](#what-pings) · [what it looks like](#what-it-looks-like)<br>
-**connect it:** [langsmith](#langsmith) · [warp](#warp) · [claude (alpha)](#claude-alpha) · [something else](#connect-something-else)<br>
+**connect it:** [langsmith](#langsmith) · [warp](#warp) · [claude (untested)](#claude-untested) · [something else](#connect-something-else)<br>
 **good to know:** [limits](#limits) · [when it won't start](#when-it-wont-start) · [work on it](#work-on-it)
 
 <p align="center"><img src="assets/cord.svg" alt="" width="100%"></p>
@@ -63,7 +63,7 @@ all your bots live in one file. [the example](../kaskord.example.yaml) has one f
 | `roles` | everyone with one of these discord roles can use it, too: a name you pick, and the role's id. optional |
 | `owner` | one of those people. gets pinged for every question |
 | `links` | [names that turn into links](#turn-names-into-links). optional |
-| `agent` | [`langsmith`](#langsmith), [`warp`](#warp), [`claude`](#claude-alpha) (alpha) or [`custom`](#connect-something-else) |
+| `agent` | [`langsmith`](#langsmith), [`warp`](#warp), [`claude`](#claude-untested) (untested) or [`custom`](#connect-something-else) |
 
 next to `bots`, [`decide`](#when-people-talk-to-each-other) says which model decides about messages without a tag. optional.
 
@@ -232,7 +232,7 @@ a pdf that's locked, damaged or longer than 600 pages is left out, because the a
 
 claude models behind langsmith get a text file as a document of its own. every other agent gets it in the message, in front of the words, as `<file name="…">`, the text, and `</file>`. if your agent checks what people typed, for example before it writes to an address, it has to skip those parts.
 
-a file the agent makes comes right after its answer, and the answer never waits for it. an answer gets its ten newest files, and a line that says how many more there are. how the agent hands them over: [langsmith](#files-with-langsmith), [warp](#warp), [claude](#claude-alpha), [your own](#connect-something-else).
+a file the agent makes comes right after its answer, and the answer never waits for it. an answer gets its ten newest files, and a line that says how many more there are. how the agent hands them over: [langsmith](#files-with-langsmith), [warp](#warp), [claude](#claude-untested), [your own](#connect-something-else).
 
 when a thread opens for [work from elsewhere](#work-that-starts-elsewhere), the files from before that stay where they are.
 
@@ -414,7 +414,7 @@ agent:
 
 **files.** the factory gets pictures with the first message, and short text as part of any message. warp's docs don't promise more. screenshots and files that its agents upload as artifacts come after the factory's next answer.
 
-## claude (alpha)
+## claude (untested)
 
 for [claude managed agents](https://platform.claude.com/docs/en/managed-agents/overview). it follows anthropic's docs and is tested against a stand-in, not yet against the real thing.
 
@@ -499,7 +499,7 @@ two rules for ids: they fit in 40 characters, and if `read` gives a `page`, its 
 | approving with changes | not yet. reject, and say what to change |
 | more than five questions at once | one text field for all of them. more than five approvals at once can't be answered from discord |
 | more than 25 options | listed in the message, and you type the answer |
-| speed | it looks for news every 3 seconds for langsmith and claude (alpha) and 5 for warp, and less often once work runs longer than five minutes |
+| speed | it looks for news every 3 seconds for langsmith and claude (untested) and 5 for warp, and less often once work runs longer than five minutes |
 
 ## when it won't start
 
