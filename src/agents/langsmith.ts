@@ -132,6 +132,10 @@ export class LangsmithAgent implements Agent {
   readonly settle = 1_500
   private readonly headers: Record<string, string>
   readonly rate?: Agent['rate']
+  /** Who wrote the last answer that was looked at. */
+  private writer: string | undefined
+  /** Files that go out the way only claude reads them. */
+  private readonly native = new WeakSet<Attachment>()
   constructor(private readonly config: z.infer<typeof langsmithConfig>, private readonly name: string) {
     // Every person shares one user id, because managed agents hide a thread from every other user. The message says who wrote it.
     this.headers = { ...(config.api_key ? { 'x-api-key': config.api_key } : {}), ...(config.secret ? { 'x-mda-ingress-secret': config.secret, 'x-mda-user-id': `kaskord:${name}` } : {}) }
@@ -173,13 +177,12 @@ export class LangsmithAgent implements Agent {
   }
   private async thread(id: string) { return threadSchema.parse(await this.call(`/threads/${id}`)) }
   private async run(id: string, message: Incoming) {
-    const text = signed(inlined(message))
-    const pdfs = message.files.filter(isPdf)
-    const native = pdfs.length > 0 && await this.claude(id)
+    const [own, others] = [true, false].map(native => message.files.filter(file => this.native.has(file) === native)) as [Attachment[], Attachment[]]
+    const text = signed(inlined({ ...message, files: others }))
     const blocks = [
       ...message.images.map(image => ({ type: 'image_url', image_url: { url: `data:${image.type};base64,${image.base64}` } })),
-      ...pdfs.map(({ name, base64 }) => native ? { type: 'document', title: name, source: { type: 'base64', media_type: 'application/pdf', data: base64 } }
-        : { type: 'file', source_type: 'base64', mime_type: 'application/pdf', data: base64, metadata: { filename: name, title: name } }),
+      ...own.map(file => ({ type: 'document', title: file.name, source: isPdf(file) ? { type: 'base64', media_type: 'application/pdf', data: file.base64 } : { type: 'text', media_type: 'text/plain', data: textOf(file) } })),
+      ...others.filter(isPdf).map(({ name, base64 }) => ({ type: 'file', source_type: 'base64', mime_type: 'application/pdf', data: base64, metadata: { filename: name, title: name } })),
     ]
     return this.call(`/threads/${id}/runs`, {
       assistant_id: this.config.assistant, multitask_strategy: 'enqueue', metadata: { discord_user: message.from.id },
@@ -187,23 +190,31 @@ export class LangsmithAgent implements Agent {
     })
   }
   /**
-   * Whether claude writes the answers. LangChain has one way to write a pdf that works in both languages and with every model, but in javascript, claude gets it twice.
-   * Claude's own way arrives once, and no other model knows it. Every answer says who wrote it: the last one here, or else in one of the bot's newest threads.
+   * Whether claude writes the answers. LangChain has one way to write a pdf that works in both languages and with every model, but in javascript, claude gets it twice. And text only fits in front of the words there, where an agent can take it for what the person typed.
+   * Claude's own way has neither problem, and no other model knows it. Every answer says who wrote it: the last one here, or else in one of the bot's newest threads.
    */
-  private async claude(id: string) {
-    const wrote = (values: Thread['values']) => z.array(z.object({ response_metadata: z.object({ model_provider: z.string() }) }).nullable().catch(null)).catch([]).parse(values?.messages).findLast(Boolean)?.response_metadata.model_provider
-    const here = wrote((await this.thread(id)).values)
-    // The newest one is this one.
-    const others = here ? [] : z.array(threadSchema.pick({ values: true })).parse(await this.call('/threads/search', { metadata: { kaskord: this.name }, status: 'idle', sort_by: 'updated_at', sort_order: 'desc', limit: 3, select: ['values'] }))
-    return (here ?? others.map(({ values }) => wrote(values)).find(Boolean)) === 'anthropic'
+  private async claude(messages: unknown) {
+    const wrote = (messages: unknown) => z.array(z.object({ response_metadata: z.object({ model_provider: z.string() }) }).nullable().catch(null)).catch([]).parse(messages).findLast(Boolean)?.response_metadata.model_provider
+    const here = wrote(messages)
+    if (here) this.writer = here
+    else this.writer ??= z.array(threadSchema.pick({ values: true })).parse(await this.call('/threads/search', { metadata: { kaskord: this.name }, status: 'idle', sort_by: 'updated_at', sort_order: 'desc', limit: 3, select: ['values'] })).map(({ values }) => wrote(values?.messages)).find(Boolean)
+    return this.writer === 'anthropic'
   }
+  /** This is where it's decided how a file goes out, because nothing has started yet, and a file that can't go out only costs itself. */
   async refuse(files: Attachment[], id?: string) {
-    const stays = (file: Attachment) => isImage(file) || isPdf(file)
+    const readable = files.filter(file => isPdf(file) ? this.config.pdfs : !isImage(file) && textOf(file) !== undefined)
     // Pictures and pdfs stay in the thread, and its model gets all of them every time.
-    let room = 30_000_000 - (id && files.some(stays) ? JSON.stringify((await this.thread(id)).values?.messages ?? []).length : 0)
+    const stays = (file: Attachment) => isImage(file) || isPdf(file)
+    const messages = id && (readable.length || files.some(stays)) ? (await this.thread(id)).values?.messages ?? [] : []
+    let room = 30_000_000 - (files.some(stays) ? JSON.stringify(messages).length : 0)
+    let unknown = false
+    try { if (readable.length && await this.claude(messages)) for (const file of readable) this.native.add(file) }
+    catch (error) { console.error(`[${this.name}] could not find out which model answers: ${String(error)}`); unknown = true }
     return files.map(file => {
       if (isPdf(file) && !this.config.pdfs) return "my model can't read pdfs."
-      if (!stays(file)) return textOf(file) === undefined ? `i can only read pictures, ${this.config.pdfs ? 'pdfs ' : ''}and text up to 100 KB.` : undefined
+      if (!isImage(file) && !readable.includes(file)) return `i can only read pictures, ${this.config.pdfs ? 'pdfs ' : ''}and text up to 100 KB.`
+      if (unknown && !isImage(file)) return "i couldn't hand it over. send it again."
+      if (!stays(file)) return textOf(file)?.trim() ? undefined : "it's empty."
       return flaw(file) ?? ((room -= file.base64.length) < 0 ? 'this thread is full. ask in a new one.' : undefined)
     })
   }

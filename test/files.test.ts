@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Refusal, type Agent, type Attachment, type Conversation, type Incoming, type Made } from '../src/agent.ts'
 import { DiscordBot } from '../src/bot.ts'
-import { attach, channel, FakeDiscord, me, png, until } from './discord.ts'
+import { attach, channel, FakeDiscord, me, me2, png, until } from './discord.ts'
 
 const mia = { id: '200000000000000001', username: 'mia', global_name: 'mia', discriminator: '0', avatar: null }
 /** An agent that only does what a test tells it to. */
@@ -69,7 +69,8 @@ it('hands over what people attach, and says in the thread what stays behind', as
   const { images, files, text } = agent.heard[0]!
   expect(images.map(({ name, type }) => [name, type])).toEqual([['red.png', 'image/png']])
   expect(files.map(file => [file.name, file.type, content(file)])).toEqual([['list.csv', 'text/csv', 'a,b']])
-  expect(text).toContain('(also attached, but not passed on to you: all.zip, film.mov, nothing.txt)')
+  // Their names come from the files, and what stands here counts as typed by a person.
+  expect(text).toBe("look at these\n\n(something else was attached, but it didn't get through.)")
   agent.says('seen.')
   expect(discord.text(await find(thread, /i left out/))).toBe("📎 i left out `all.zip`. no zips at first.\n📎 i left out `film.mov`. it's 9.1 MB, and i take up to 7.5 MB.\n📎 i left out `nothing.txt`. it's empty.")
   expect(discord.said(thread)[0]).toBe('seen.')
@@ -346,4 +347,36 @@ it('counts a thumb on a file for the answer it belongs to', async () => {
   discord.emote(mia, discord.in(thread).find(message => message.attachments.length)!, '👍')
   await until('the thumb', () => rated.length)
   expect(rated).toEqual(['m0'])
+})
+
+it('gives an answer with slow files one turn, and then the next one gets its own', async () => {
+  const ideas = new Puppet()
+  const other = new DiscordBot({ name: 'ideas', token: 'y', channels: [{ id: channel, inside_threads: false, hear_bots: false, decide: false }], people: [{ id: mia.id, name: 'mia', owner: true }], roles: [], links: {}, agent: ideas }, { rest: { api: discord.api } })
+  await other.start()
+  try {
+    Object.assign(bot, { longest: 1_500 })
+    const slow = await ask('make a lot')
+    const { id: quick } = discord.say(mia, channel, `<@${me2}> make one`)
+    await until('the other start', () => ideas.heard.length)
+    let begun = 0
+    agent.says('here.', agent.file('a.txt'), ...Array.from({ length: 8 }, (_, index) => agent.file(`slow ${index}.txt`, '', { load: () => { begun++; return new Promise(() => {}) } })))
+    await until('the first slow one', () => begun)
+    const start = Date.now()
+    ideas.says('mine.', ideas.file('b.txt'))
+    await posted(quick as string, 1)
+    expect(Date.now() - start).toBeLessThan(2_500)
+    // The one that was ready is there, and the others are not tried again.
+    await find(slow, "📎 i couldn't attach `slow 7.txt`. it took too long.")
+    expect(discord.files(slow)).toEqual([{ 'a.txt': 'a.txt' }])
+    expect(begun).toBe(1)
+  } finally { await other.stop() }
+})
+
+it('gets along with an agent that leaves things out', async () => {
+  agent.refuse = (() => undefined) as never
+  const thread = await ask('look', attach('a.txt', 'x'))
+  expect(agent.heard[0]!.files.map(({ name }) => name)).toEqual(['a.txt'])
+  agent.says('here.', { id: 'nameless', load: async () => Buffer.from('x') } as never)
+  await posted(thread, 1)
+  expect(discord.files(thread)).toEqual([{ file: 'x' }])
 })

@@ -225,10 +225,12 @@ attach up to five at a time, pictures included. each can be up to 7.5 MB, and al
 | --- | --- | --- | --- |
 | png, jpeg, gif, webp | yes | yes | with the first message |
 | a pdf | [if its model reads them](#files-with-langsmith) | yes | no |
-| text up to 100 KB, such as csv, md, json or a log | as part of your message | yes | as part of your message |
+| text up to 100 KB, such as csv, md, json or a log | yes | yes | yes |
 | anything else | no | in its sandbox | no |
 
 a pdf that's locked, damaged or longer than 600 pages is left out, because the agent would fail on it, and on everything you write after it.
+
+claude models behind langsmith get a text file as a document of its own. every other agent gets it in the message, in front of the words, as `<file name="…">`, the text, and `</file>`. if your agent checks what people typed, for example before it writes to an address, it has to skip those parts.
 
 a file the agent makes comes right after its answer, and the answer never waits for it. an answer gets its ten newest files, and a line that says how many more there are. how the agent hands them over: [langsmith](#files-with-langsmith), [warp](#warp), [claude](#claude-alpha), [your own](#connect-something-else).
 
@@ -493,7 +495,7 @@ two rules for ids: they fit in 40 characters, and if `read` gives a `page`, its 
 | | |
 | --- | --- |
 | files from people | five at a time, up to 7.5 MB each and 18 MB together. [which kinds](#files) depends on the agent |
-| files from the agent | ten for each answer, up to 20 MB each, because of discord. it tries five times to get and post one |
+| files from the agent | ten for each answer, up to 20 MB each, because of discord. it tries five times to get and post one, and leaves out what isn't there after 40 seconds |
 | approving with changes | not yet. reject, and say what to change |
 | more than five questions at once | one text field for all of them. more than five approvals at once can't be answered from discord |
 | more than 25 options | listed in the message, and you type the answer |

@@ -170,10 +170,12 @@ it('hands over pdfs as they are and short text as words', async () => {
   await find(thread, /you said: are you claude/)
   discord.say(mia, thread, 'then read it again', report)
   await got('document', 'then read it again')
+  discord.say(mia, thread, 'and the list', { attachments: [attach('list.csv', 'a,b')] })
+  await until('the list', () => discord.in(thread).some(message => message.content === 'got [["document","list.csv",3],["text","and the list",null]]'))
   discord.say(mia, thread, 'a locked one', { attachments: [attach('locked.pdf', pdf('/Encrypt 5 0 R'))] })
   await find(thread, "i left out `locked.pdf`. it's locked.")
   await find(thread, /you said: a locked one/)
-  // A new thread starts with what the last one shows.
+  // A new thread starts with what the last one showed.
   await until('a check mark', () => discord.marks(thread) === '✅')
   const { id: other } = discord.say(mia, channel, `<@${me}> and here`, report)
   await find(other, /^got \[\["document"/)

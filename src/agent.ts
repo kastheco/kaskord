@@ -151,9 +151,9 @@ export class RequestError extends Error {
   constructor(readonly status: number, path: string) { super(`${status} from ${path}`) }
 }
 
-/** The last line says who wrote it, so nothing may come after it. A line like that inside the text is someone else's, so it loses its dash. */
+/** The last line says who wrote it, so nothing may come after it. A line like that inside the text is someone else's, so it loses its dash. Only such lines are looked at closely, because that takes long for a line full of dashes. */
 export const signed = (message: Pick<Incoming, 'from' | 'text' | 'url'>) =>
-  `${message.text.replace(/^([^\p{L}\p{N}\n]*?)—(?=.+, in discord: )/gmu, '$1-')}\n\n— ${message.from.name}${message.from.owner ? ' (owner)' : ''}, in discord: ${message.url}`
+  `${message.text.replace(/^.+, in discord: .*$/gm, line => line.replace(/^([^\p{L}\p{N}]*?)—(?=.+, in discord: )/u, '$1-'))}\n\n— ${message.from.name}${message.from.owner ? ' (owner)' : ''}, in discord: ${message.url}`
 export const isSigned = (text: string) => /\n— .+, in discord: https:\/\/discord\.com\//.test(text)
 export const heading = (message: Incoming) => message.text.trim().split('\n', 1)[0]!.slice(0, 100)
 
@@ -166,16 +166,37 @@ export function typeOf(data: Uint8Array, claimed: string) {
   const start = Buffer.from(data.subarray(0, 12)).toString('latin1')
   return kinds.find(([pattern]) => pattern.test(start))?.[1] ?? (kinds.some(([, type]) => type === claimed) ? 'application/octet-stream' : claimed)
 }
+const tooLong = 'it has more than 600 pages.'
 /** Why a model turns a pdf down. The pdf stays in the conversation, so everything after it would fail as well. */
 export function flaw(file: Attachment): string | undefined {
   if (!isPdf(file)) return undefined
   const data = Buffer.from(file.base64, 'base64'), text = data.toString('latin1')
   if (/\/Encrypt\s*(?:\d+\s+\d+\s+R|<<)/.test(text)) return "it's locked. save it without a password and send it again."
   if (!text.includes('startxref')) return "it's damaged."
-  const long = (part: string) => [...part.matchAll(/\/Count\s+(\d+)/g)].some(match => Number(match[1]) > 600)
-  // The number of pages is often in a packed part.
-  const packed = [...text.matchAll(/\/ObjStm[^]{0,500}?stream\r?\n/g)].some(({ index, 0: { length } }) => { try { return long(inflateSync(data.subarray(index + length), { maxOutputLength: 1_000_000 }).toString('latin1')) } catch { return false } })
-  return packed || long(text) ? 'it has more than 600 pages.' : undefined
+  const long = (part: string) => {
+    for (const { index, 1: count } of part.matchAll(/\/Count\s+(\d+)/g)) {
+      if (Number(count) <= 600) continue
+      // Bookmarks are counted as well, next to the first and the last one.
+      const around = part.slice(Math.max(0, index - 200), index).split(/<<|>>/).at(-1)! + part.slice(index, index + 200).split(/<<|>>/, 1)[0]
+      if (!/\/(?:First|Last|Outlines)\b/.test(around)) return true
+    }
+    return false
+  }
+  if (long(text)) return tooLong
+  // The number of pages is often in a packed part. Nothing else runs while one is unpacked, so this ends after 20 MB.
+  let room = 20_000_000
+  for (let at = -1; room > 0 && (at = text.indexOf('/ObjStm', at + 1)) >= 0;) {
+    room -= 10_000
+    const start = /stream\r?\n/.exec(text.slice(at, at + 500))
+    if (!start) continue
+    room -= 1_000_000
+    try {
+      const part = inflateSync(data.subarray(at + start.index + start[0].length), { maxOutputLength: 1_000_000 })
+      room += 1_000_000 - part.length
+      if (long(part.toString('latin1'))) return tooLong
+    } catch { /* not a part that says anything */ }
+  }
+  return undefined
 }
 const longest = 100_000
 /** What a text file says, when it is short enough to be part of a message. */

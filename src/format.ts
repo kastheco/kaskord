@@ -6,9 +6,9 @@ export function lasted(ms: number) {
   const seconds = Math.max(1, Math.round(ms / 1000)), minutes = Math.floor(seconds / 60)
   return minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : minutes ? `${minutes}m ${seconds % 60}s` : `${seconds}s`
 }
-/** A file's name comes from a stranger or a model. This one can't ping anyone, break a message or leave a folder. */
-export function fileName(name: string, max = 80) {
-  const clean = [...name.normalize('NFC').split(/[\\/]/).at(-1)!.replace(/[^\p{L}\p{M}\p{N} ._()-]+/gu, '_').replace(/ +/g, ' ').replace(/^[ .]+|[ .]+$/g, '')]
+/** A file's name comes from a stranger or a model, and an agent of your own may leave it out. This one can't ping anyone, break a message or leave a folder. */
+export function fileName(name: string | undefined, max = 80) {
+  const clean = [...String(name ?? '').normalize('NFC').split(/[\\/]/).at(-1)!.replace(/[^\p{L}\p{M}\p{N} ._()-]+/gu, '_').replace(/ +/g, ' ').replace(/^[ .]+|[ .]+$/g, '')]
   if (clean.length <= max) return clean.join('') || 'file'
   const end = clean.join('').match(/\.\w{1,8}$/)?.[0] ?? ''
   return clean.slice(0, max - end.length).join('') + end

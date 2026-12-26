@@ -42,10 +42,12 @@ const overlap = 180_000
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 /** Goes on after five seconds, whatever hangs. */
 const soon = <T>(work: Promise<T>) => Promise.race([work, pause(5_000)])
-/** Gives up after a minute. The clock stops with the work, because until it runs out, it keeps what came of it in memory. */
-async function within<T>(work: Promise<T>): Promise<T> {
+/** Gives up when the time is over. The clock stops with the work, because until it runs out, it keeps what came of it in memory. */
+async function within<T>(ms: number, work: () => Promise<T>): Promise<T> {
+  const late = () => new Refusal('it took too long.')
+  if (ms <= 0) throw late()
   let timer: NodeJS.Timeout | undefined
-  try { return await Promise.race([work, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('it took too long')), 60_000) })]) }
+  try { return await Promise.race([work(), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(late()), ms) })]) }
   finally { clearTimeout(timer) }
 }
 /** What people can attach to a message. For a model it grows by a third, and then claude takes 10 MB for a picture, and langsmith 25 MB for everything. */
@@ -85,6 +87,8 @@ export class DiscordBot {
   private readonly patience = 8_000
   /** How long to wait before a file is tried again. It gets longer every time. */
   private readonly breath = 3_000
+  /** How long one message with files may keep everyone else's waiting. The last third is for discord. */
+  private readonly longest = 60_000
   /** Files take longer than words, and are tried again here, not by discord.js. */
   private readonly uploads: REST
   private readonly leaving = new AbortController()
@@ -336,7 +340,7 @@ export class DiscordBot {
     const over = Math.max(0, made.length - Math.max(0, postable.count - (fresh ? 0 : files.length - open.length)))
     const more = over && !item.seen.has(`more:${id}`) ? [elsewhere(`${over} more ${over === 1 ? "isn't" : "aren't"} here.`, page)] : []
     if (over) item.seen.add(`more:${id}`)
-    void this.deliver(item, made.slice(over), more)
+    this.deliver(item, made.slice(over), more).catch(error => this.log('could not post files', error))
     if (fresh) void this.restarted(item, open.filter(old), page)
   }
   private async deliver(item: Tracked, files: Made[], lines: string[]) {
@@ -358,6 +362,7 @@ export class DiscordBot {
   private async upload(item: Tracked, files: Made[], left: Left[]): Promise<{ rest: Made[]; failed: Made[][] }> {
     const failed: Made[][] = [], batch: Made[] = [], raw: RawFile[] = []
     let room = postable.together, rest: Made[] = []
+    const end = Date.now() + this.longest
     const check = (size: number) => { if (size > postable.size) throw new Refusal(`it's ${sized(size)}, and discord takes up to 20 MB.`) }
     for (const [index, file] of files.entries()) {
       if (this.stopped) break
@@ -365,7 +370,7 @@ export class DiscordBot {
       try {
         check(file.size ?? 0)
         if ((file.size ?? 0) > room) { rest = files.slice(index); break }
-        const data = await within(file.load(postable.size))
+        const data = await within(end - this.longest / 3 - Date.now(), () => file.load(postable.size))
         check(data.length)
         if (data.length > room) { rest = files.slice(index); break }
         batch.push(file)
@@ -377,6 +382,7 @@ export class DiscordBot {
       }
     }
     if (batch.length && !this.stopped) try {
+      this.uploads.options.timeout = end - Date.now()
       await this.uploads.post(`/channels/${item.key}/messages`, { files: raw, signal: this.leaving.signal, body: {
         attachments: batch.map((file, id) => ({ id, description: labelled(raw[id]!.name, file) })), flags: MessageFlags.SuppressNotifications, nonce: hash(`${item.id}:file:${batch[0]!.id}`, 25), enforce_nonce: true,
       } })
@@ -832,7 +838,7 @@ export class DiscordBot {
     }))
     const good = found.filter((file): file is Attachment => 'base64' in file)
     let reasons = good.map(file => isImage(file) ? undefined : 'i can only take pictures.') as (string | undefined)[]
-    try { if (good.length && this.bot.agent.refuse) reasons = await this.bot.agent.refuse(good, id) }
+    try { if (good.length && this.bot.agent.refuse) reasons = await this.bot.agent.refuse(good, id) ?? [] }
     catch (error) { this.log('could not hand over the files', error); reasons = good.map(() => "i couldn't hand it over. send it again.") }
     const taken = good.filter((_, index) => !reasons[index])
     return {
@@ -995,8 +1001,8 @@ export class DiscordBot {
   }
 }
 
-/** For the agent, so it doesn't look for something that never arrived. */
-const without = (left: Left[]) => left.length ? `\n\n(also attached, but not passed on to you: ${left.map(({ name }) => name).join(', ')})` : ''
+/** For the agent, so it doesn't look for something that never arrived. It stands with the person's own words, so nothing in it comes from a file. */
+const without = (left: Left[]) => left.length ? "\n\n(something else was attached, but it didn't get through.)" : ''
 const keysOf = (messages: Message[]) => messages.flatMap(({ files = [] }) => files.map(fileKey))
 const isOption = (questions: Question[], text: string) => questions.some(question => question.options.some(option => option.toLowerCase() === text.trim().toLowerCase()))
 /** Someone typed an answer. When it is exactly one of the options, it counts as picking it. */
