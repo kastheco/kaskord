@@ -412,6 +412,8 @@ agent:
 
 **what you see.** the first thing said in a thread links to the run in warp. questions, reviews and blocked work from the factory's inbox get a thread, wherever the work started. when the factory wakes up for its own reasons, such as a finished check, you only hear about it if someone's needed or the work is done.
 
+**when its connection drops.** warp ends a run when it loses the model halfway, and doesn't start it again. kaskord does, with one message of its own, and the reaction stays 👀. you only hear that it got stuck when it drops again right after.
+
 **files.** the factory gets pictures with the first message, and short text as part of any message. warp's docs don't promise more. screenshots and files that its agents upload as artifacts come after the factory's next answer.
 
 ## claude (untested)

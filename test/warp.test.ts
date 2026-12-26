@@ -18,6 +18,8 @@ class FakeWarp {
   /** What came along with a download. */
   keys: (string | undefined)[] = []
   rounds = 0
+  /** How the run ended, when it broke. */
+  ended: Any = {}
   private clock = Date.now()
   server: Server = createServer(async (req, res) => {
     let raw = ''
@@ -43,6 +45,7 @@ class FakeWarp {
     if (artifact) return send({ artifact_uid: artifact, data: { download_url: `http://${req.headers.host}/storage/${artifact}?signature=x` } })
     if (path.startsWith('/storage/')) { this.keys.push(req.headers.authorization); return void res.end(`content of ${path.slice(9)}`) }
     if (path.endsWith('/conversation')) return send({ steps: [{ id: 's', messages: this.talk }] })
+    if (path === '/agent/runs/run-1') return send({ run_id: 'run-1', state: this.task.current_run.state, ...this.ended })
     return send({}, 404)
   })
   private time() { return new Date(this.clock += 1000).toISOString() }
@@ -61,6 +64,12 @@ class FakeWarp {
   makes(artifact_type: string, data: Any) { this.task.outputs.unshift({ artifact_type, created_at: this.time(), data }) }
   /** Says its last words and goes idle. */
   rests(text?: string) { if (text) this.says(text); this.task.current_run.state = 'SUCCEEDED' }
+  /** The run breaks off. Warp also puts that in the inbox, and leaves it there. */
+  breaks(error_code = 'agent_stream_failure', updated_at = new Date().toISOString()) {
+    this.ended = { updated_at, status_message: { message: 'connection reset by peer', error_code } }
+    this.inbox = [{ notification_uid: `note-${this.talk.length}`, factory_task_uid: 'task-1', created_at: this.time(), kind: 'failed', title: 'fix the link', description: 'connection reset by peer', task: { run_id: 'run-1' } }]
+    this.task.current_run.state = 'ERROR'
+  }
 }
 
 let warp: FakeWarp, discord: FakeDiscord, bot: DiscordBot
@@ -455,6 +464,61 @@ it('shows how far it got when the run breaks', async () => {
   warp.task.current_run.state = 'FAILED'
   await find(thread, /i got stuck/)
   expect(discord.text(discord.in(thread)[0]!)).toMatch(/^-# 💭 stopped after \d+s\n-# opening the page\.\n-# \*read files…\*$/)
+})
+
+describe('when the connection to the model drops', () => {
+  const wakes = () => warp.posts.filter(post => /connection dropped/.test(post.body.message ?? ''))
+  const checks = async () => { const before = warp.rounds; await until('a few checks', () => warp.rounds > before + 3) }
+
+  it('wakes the run by itself, and people only get the answer', async () => {
+    const thread = await ask('fix the link')
+    warp.says('opening the page.')
+    warp.does('read_files')
+    warp.breaks()
+    await until('the wake', () => wakes().length)
+    expect(wakes()).toMatchObject([{ path: '/agent/runs/run-1/followups', key: 'factory-key' }])
+    await checks()
+    expect(discord.marks(thread)).toBe('👀')
+    warp.does('edit_files')
+    warp.task.stage = 'COMPLETE'
+    warp.rests('the link is fixed.')
+    await until('done', () => discord.marks(thread) === '✅')
+    await checks()
+    expect(discord.said(thread)).toEqual([`the link is fixed.\n${link}`])
+    expect(wakes()).toHaveLength(1)
+  })
+
+  it('says it got stuck when it drops again, also after a restart, and tries again after the next message', async () => {
+    const thread = await begin()
+    discord.say(ben, thread, 'and the footer?')
+    await until('the follow-up', () => warp.posts.length === 2)
+    warp.breaks()
+    await until('the wake', () => wakes().length === 1)
+    await checks()
+    warp.breaks()
+    await until('a warning', () => discord.marks(thread) === '⚠️')
+    await find(thread, /i'm stuck/)
+    await bot.stop()
+    await launch()
+    await checks()
+    expect(wakes()).toHaveLength(1)
+    discord.say(ben, thread, 'try again')
+    await until('the next follow-up', () => warp.posts.at(-1)!.body.message.startsWith('try again'))
+    warp.breaks()
+    await until('the next wake', () => wakes().length === 2)
+  })
+
+  it.each([
+    ['an old failure', () => warp.breaks(undefined, new Date(Date.now() - 3_600_000).toISOString())],
+    ['another reason', () => warp.breaks('out_of_credits')],
+    ['work that someone stopped', () => { warp.task.stage = 'CANCELLED'; warp.breaks() }],
+  ])('leaves %s alone', async (_, happens) => {
+    const thread = await ask('fix the link')
+    happens()
+    await until('a warning', () => discord.marks(thread) === '⚠️')
+    await checks()
+    expect(wakes()).toHaveLength(0)
+  })
 })
 
 it('says which setting is missing when discord turns it away', async () => {

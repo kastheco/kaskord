@@ -28,6 +28,7 @@ const messageSchema = z.object({
   content: z.array(z.object({ type: z.string(), text: z.string().optional(), message_id: z.string().optional(), name: z.string().optional(), input: z.record(z.string(), z.unknown()).optional() })),
 })
 const conversationSchema = z.object({ steps: z.array(z.object({ messages: z.array(messageSchema) })) })
+const endedSchema = z.object({ updated_at: z.string(), status_message: z.object({ error_code: z.string().nullish() }).nullish() })
 type Item = z.infer<typeof itemSchema>
 type Output = z.infer<typeof outputSchema>
 
@@ -45,8 +46,13 @@ const announces = ['declare_current_task_needs_input', 'complete_task']
 const plumbing = [...announces, 'transition_stage', 'open_gate', 'resolve_gate', 'list_gates', 'get_task']
 const tools: Record<string, string> = { run_command: 'run a command', read_skill: 'read its instructions', read_files: 'read files', edit_files: 'edit files', grep: 'search the code', pull_request_read: 'read a pull request' }
 
+/** What the factory hears when its connection dropped. Nobody wrote it, so it isn't signed, and the transcript is read as if it weren't there. */
+const nudge = "your connection dropped while you were working, and nobody has written anything new. go on where you left off. look at what's already there before you do a step again."
+const isNudge = (message: z.infer<typeof messageSchema>) => message.role === 'user' && message.content.some(part => part.text?.includes(nudge))
+
 /** A message in the factory's transcript, as what happened. Its own automation writes to it as a user too, so only people's messages are signed. */
 function happened(message: z.infer<typeof messageSchema>, position: number): Event[] {
+  if (isNudge(message)) return []
   if (message.role === 'user') {
     const words = message.content.map(part => part.text ?? '').join('\n').trim()
     return words ? [{ type: 'heard', waiting: isSigned(words) }] : []
@@ -65,6 +71,8 @@ export class WarpAgent implements Agent {
   // Every message wakes the factory and costs money, so messages that belong together go as one.
   readonly settle = 5_000
   private inbox?: { at: number; items: Promise<Item[]> }
+  /** The runs it looked at after they failed, and until when it waits for one to start again. */
+  private readonly woken = new Map<string, number>()
   constructor(private readonly config: z.infer<typeof warpConfig>) {}
 
   private call(path: string, options: { body?: unknown; from?: Person } = {}) {
@@ -90,6 +98,28 @@ export class WarpAgent implements Agent {
     return item.artifacts.every(artifact => outputs.some(output => output.data.url === artifact.url && isOver(output)))
   }
   private async task(id: string) { return taskSchema.parse(await this.call(`/factory/${this.config.factory}/task-by-run?run_id=${id}`)) }
+  /**
+   * Warp ends a run when its connection to the model drops, and doesn't start it again. One more message does.
+   * It gets one for each message it heard, so a connection that keeps dropping doesn't run up a bill. Old failures stay as they are.
+   */
+  private async wake(run: string, messages: z.infer<typeof messageSchema>[]): Promise<boolean> {
+    const last = messages.findLast(message => message.role === 'user')
+    if (!last || isNudge(last)) return false
+    const key = `${run}:${last.timestamp}`
+    const until = this.woken.get(key)
+    if (until !== undefined) return Date.now() < until
+    this.woken.set(key, Date.now() + 120_000)
+    try {
+      const ended = endedSchema.parse(await this.call(`/agent/runs/${run}`))
+      if (ended.status_message?.error_code === 'agent_stream_failure' && Date.now() - Date.parse(ended.updated_at) < 600_000) {
+        await this.call(`/agent/runs/${run}/followups`, { body: { message: nudge } })
+        delete this.inbox
+        return true
+      }
+    } catch { /* Then it stays stuck, and people hear that. */ }
+    this.woken.set(key, 0)
+    return false
+  }
 
   async start(message: Incoming) {
     const body = {
@@ -135,13 +165,17 @@ export class WarpAgent implements Agent {
 
   async read(id: string): Promise<Conversation> {
     const [task, inbox] = await Promise.all([this.task(id), this.items()])
-    const { steps } = conversationSchema.parse(await this.call(`/agent/runs/${task.current_run?.run_id ?? id}/conversation?scope=full`))
+    const run = task.current_run?.run_id ?? id
+    const { steps } = conversationSchema.parse(await this.call(`/agent/runs/${run}/conversation?scope=full`))
     const state = task.current_run?.state ?? 'QUEUED'
-    const busy = ['QUEUED', 'PENDING', 'CLAIMED', 'INPROGRESS'].includes(state)
-    const failed = ['FAILED', 'ERROR'].includes(state)
     const messages = steps.flatMap(step => step.messages)
-    const began = messages.findLast(message => message.role === 'user')?.timestamp ?? ''
-    const items = inbox.filter(item => item.factory_task_uid === task.uid)
+    const broken = ['FAILED', 'ERROR'].includes(state)
+    const busy = ['QUEUED', 'PENDING', 'CLAIMED', 'INPROGRESS'].includes(state) || (broken && task.stage !== 'CANCELLED' && await this.wake(run, messages))
+    const failed = broken && !busy
+    const began = messages.findLast(message => message.role === 'user' && !isNudge(message))?.timestamp ?? ''
+    const again = messages.findLast(isNudge)?.timestamp ?? ''
+    // Warp also reports the drop in the inbox. Once the run was woken, that's over.
+    const items = inbox.filter(item => item.factory_task_uid === task.uid && !(item.kind === 'failed' && Date.parse(item.created_at) < Date.parse(again)))
     // What it asks for in a turn waits for the words that come with it.
     const open = items.filter(item => item.kind !== answered && !(busy && Date.parse(item.created_at) > Date.parse(began)))
     const pulls = outputsOf(task).filter(output => output.artifact_type === 'PULL_REQUEST')
