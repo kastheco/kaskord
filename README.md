@@ -2,7 +2,7 @@
   <img src="docs/assets/banner.webp" alt="kaskord. five glowing paper lanterns, each with its own face, hang from one red cord over a night sea." width="100%">
 </p>
 
-<h3 align="center">a discord frontend for your hosted agents and factories</h3>
+<h3 align="center">a discord bot interface for your hosted agents and factories</h3>
 
 <p align="center">
   <a href="#-start">start</a> ·
