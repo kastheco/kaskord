@@ -1,11 +1,12 @@
-import { ActivityType, ApplicationCommandType, Client, DiscordAPIError, Events, GatewayIntentBits, MessageFlags, Partials, PermissionFlagsBits, PermissionsBitField, RESTJSONErrorCodes, SnowflakeUtil, type ClientOptions, type GuildMember, type GuildTextBasedChannel, type Interaction, type Message as DiscordMessage, type MessageReaction, type PartialMessageReaction, type PartialUser, type TextChannel, type ThreadChannel, type User } from 'discord.js'
+import { ActivityType, ApplicationCommandType, Client, DiscordAPIError, Events, GatewayDispatchEvents, GatewayIntentBits, MessageFlags, Partials, PermissionFlagsBits, PermissionsBitField, RESTJSONErrorCodes, SnowflakeUtil, type ClientOptions, type GuildMember, type GuildTextBasedChannel, type Interaction, type Message as DiscordMessage, type MessageReaction, type PartialMessageReaction, type PartialUser, type TextChannel, type ThreadChannel, type User } from 'discord.js'
 import { Refusal, RequestError, said, type Ask, type Conversation, type Image, type Incoming, type Person, type Reply, type Status, type Thought } from './agent.ts'
 import type { Bot, Place } from './config.ts'
 import type { Decider, Said } from './decide.ts'
 import { clip, fromDiscord, lasted, oneLine, pieces, toDiscord, wordless, type Format } from './format.ts'
 import { answerIn, askKey, askMessage, caughtUp, controls, formModal, hash, pack, settled, textModal, thinkingId, thinkingNow, thoughtFor, trail, unpack, withoutPage, withPage, type Part } from './render.ts'
 
-type Posted = { message: string; parts: Part[]; ask?: Ask; closed: boolean }
+/** `gone`: it was open when kaskord stopped, and somebody answered it somewhere else since. */
+type Posted = { message: string; parts: Part[]; ask?: Ask; closed: boolean; gone?: boolean }
 type Tracked = {
   /** The message that asked for it. Its thread has the same id, and opens with the first thing there is to say. */
   key: string; channel: string; url: string; name: string; thread?: ThreadChannel
@@ -13,6 +14,8 @@ type Tracked = {
   /** The bot posted `key` itself, so its conversation is about that post. */
   own: boolean
   asks: Map<string, Posted>; sent: number; spoke: boolean; linked: boolean; heard: number; reading?: Promise<void>; queue: DiscordMessage[]; timer?: NodeJS.Timeout
+  /** The marks on what is in the queue, and what is being passed on right now. */
+  marking: Promise<unknown>; passing: Promise<void>
   /** Messages that wait for the next answer, and since when. */
   waiting: DiscordMessage[]; since?: number | undefined
   /** What people said to each other, for the agent to know once it is needed again. */
@@ -24,6 +27,10 @@ const reactions: Record<Status, string> = { working: '👀', waiting: '❓', don
 const unsure = "i can't tell if that arrived. check before you try again."
 const offline = 'i lost my connection. try that again in a minute.'
 const stops = /(?:^|\n)stop[.!]?$/i
+/** What was written longer ago than this isn't passed on after a restart. People have moved on, or asked again. */
+const tooOld = 3_600_000
+/** How long an older copy may still be there after a start. */
+const overlap = 180_000
 export const permissions = new PermissionsBitField([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.SendMessagesInThreads, PermissionFlagsBits.CreatePublicThreads, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AddReactions])
 
 /** One discord bot, speaking for one agent. */
@@ -41,6 +48,20 @@ export class DiscordBot {
   private readonly turns = new Map<string, Promise<void>>()
   /** People who came in with a role, by id. It says what they are called, not that they are still allowed. */
   private readonly met = new Map<string, Person>()
+  /** What people wrote while it was off, by channel or thread. What they write there now waits behind it. */
+  private readonly late = new Map<string, DiscordMessage[]>()
+  /** The ids of those messages. */
+  private readonly past = new Set<string>()
+  /** Messages since the start, and when it first saw them. Only while an older copy may still be there. */
+  private readonly heard = new Map<string, number>()
+  /** Messages that any copy of this bot marked in that time. */
+  private readonly marked = new Set<string>()
+  /** Requests that an older copy took in that time. Their answers may come after it is gone. */
+  private readonly older = new Map<string, DiscordMessage>()
+  /** Until when an older copy may still be there. */
+  private shared = Infinity
+  /** Everyone whose roles were looked up. */
+  private readonly members = new Map<string, Promise<unknown>>()
   private readonly format: Format
   private starting = 0
   private round = 0
@@ -49,7 +70,7 @@ export class DiscordBot {
   private timer?: NodeJS.Timeout
   constructor(private readonly bot: Bot, options: Partial<ClientOptions> = {}) {
     this.client = new Client({
-      ...options, allowedMentions: { parse: [] }, intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, ...(bot.agent.rate ? [GatewayIntentBits.GuildMessageReactions] : [])],
+      ...options, allowedMentions: { parse: [] }, intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, GatewayIntentBits.GuildMessageReactions],
       // Without these, discord.js says nothing about a thumb on a message from before the last start.
       ...(bot.agent.rate ? { partials: [Partials.Message, Partials.Reaction, Partials.User] } : {}),
     })
@@ -58,7 +79,10 @@ export class DiscordBot {
   private log(what: string, error?: unknown) { console.error(`[${this.bot.name}] ${what}${error ? `: ${error instanceof Error ? error.message : String(error)}` : ''}`) }
 
   async start() {
-    this.client.on(Events.MessageCreate, message => void this.message(message).catch(error => this.log('could not handle a message', error)))
+    let looked = () => {}
+    const ready = new Promise<void>(resolve => { looked = resolve })
+    this.client.on(Events.MessageCreate, message => void this.hear(message, ready).catch(error => this.log('could not handle a message', error)))
+    this.client.ws.on(GatewayDispatchEvents.MessageReactionAdd, ({ user_id, message_id }: { user_id: string; message_id: string }) => { if (user_id === this.client.user?.id && Date.now() < this.shared) this.marked.add(message_id) })
     this.client.on(Events.InteractionCreate, interaction => void this.interaction(interaction).catch(error => this.log('could not handle a click', error)))
     if (this.bot.agent.rate) {
       const thumb = (gone: boolean) => (reaction: MessageReaction | PartialMessageReaction, user: User | PartialUser) => void this.thumb(reaction, user, gone).catch(error => this.log('could not save a thumb', error))
@@ -66,22 +90,33 @@ export class DiscordBot {
     }
     this.client.on(Events.ThreadDelete, thread => { this.missing.delete(thread.id); const item = this.tracked.get(thread.id); if (item) { this.dismissed.add(item.id); this.tracked.delete(thread.id) } })
     this.client.on(Events.Error, error => this.log('discord error', error))
-    const ready = new Promise<void>(resolve => { this.client.once(Events.ClientReady, () => resolve()) })
-    await Promise.race([ready, this.client.login(this.bot.token).then(() => ready)]).catch(error => {
+    const online = new Promise<void>(resolve => { this.client.once(Events.ClientReady, () => resolve()) })
+    await Promise.race([online, this.client.login(this.bot.token).then(() => online)]).catch(error => {
       const reason = String(error instanceof Error ? error.message : error)
       throw new Error(`${this.bot.name} can't sign in to discord: ${/disallowed intents/i.test(reason) ? "turn on message content intent for it in the developer portal, under bot" : /token/i.test(reason) ? 'its token is wrong' : reason}.`)
     })
     const invite = `https://discord.com/oauth2/authorize?client_id=${this.client.application!.id}&scope=bot+applications.commands&permissions=${permissions.bitfield}`
     const guilds = new Set<string>()
+    const channels: TextChannel[] = []
+    const found: DiscordMessage[] = []
     for (const { id } of this.bot.channels) {
       const channel = await this.client.channels.fetch(id).catch(() => null)
       if (!channel || channel.isDMBased() || !('threads' in channel)) throw new Error(`${this.bot.name} can't see channel ${id}. invite it with ${invite}`)
       guilds.add(channel.guildId)
+      channels.push(channel as TextChannel)
+      found.push(...(await (channel as TextChannel).messages.fetch({ limit: 100 })).values())
+    }
+    for (const message of found) if (!message.hasThread && !message.system && message.reactions.cache.get(reactions.working)?.me) this.unanswered.set(message.id, message)
+    // The threads come after the messages. An older copy that takes a mark off in between has posted the answer by then.
+    for (const channel of channels) {
       const archived = await channel.threads.fetchArchived({ limit: 50 }).catch(() => undefined)
       const active = await channel.threads.fetchActive()
-      for (const thread of [...active.threads.values(), ...(archived?.threads.values() ?? [])]) if (thread.parentId === id) this.missing.set(thread.id, thread)
-      for (const message of (await (channel as TextChannel).messages.fetch({ limit: 100 })).values()) if (!message.hasThread && !message.system && message.reactions.cache.get(reactions.working)?.me) this.unanswered.set(message.id, message)
+      for (const thread of [...active.threads.values(), ...(archived?.threads.values() ?? [])]) if (thread.parentId === channel.id) { this.missing.set(thread.id, thread); this.unanswered.delete(thread.id) }
     }
+    await this.missed(found).catch(error => this.log('could not look for what was written while it was off', error))
+    // Without a single thread there is no older copy to wait for.
+    this.shared = this.missing.size ? Date.now() + overlap : 0
+    looked()
     for (const role of this.bot.roles) if (![...guilds].some(guild => this.client.guilds.cache.get(guild)?.roles.cache.has(role.id))) this.log(`there is no role ${role.id} here, so ${role.name} lets nobody in`)
     for (const guild of guilds) await this.client.application!.commands.set([{ type: ApplicationCommandType.ChatInput, name: this.bot.name, description: 'what needs you and what is running' }], guild)
     console.log(`[${this.bot.name}] ready as ${this.client.user!.tag}`)
@@ -99,16 +134,22 @@ export class DiscordBot {
     if (!this.stopped) this.timer = setTimeout(() => void this.loop(), this.bot.agent.every)
   }
   private async look() {
+    for (const message of [...this.unanswered.values()]) await this.resume(message).then(() => this.unanswered.delete(message.id), error => this.log('could not pick up a request', error))
+    // The older copy may still be starting it.
+    for (const message of [...this.older.values()]) if (await this.resume(this.opening(message)).catch(() => undefined) || Date.now() > this.shared) this.older.delete(message.id)
+    // Open requests are known again, so what was added to one finds it.
+    if (!this.round) for (const [where, messages] of this.late) void this.catchUp(where, messages)
     for (const thread of [...this.missing.values()]) await this.recover(thread).catch(error => this.log(`could not pick up ${thread.name}`, error))
-    for (const message of [...this.unanswered.values()]) await this.resume(message).catch(error => this.log('could not pick up a request', error))
     // A conversation that is just being started, or not matched yet, must not be mistaken for one from elsewhere.
-    const certain = this.starting === 0 && !this.missing.size && !this.unanswered.size
+    const certain = this.starting === 0 && !this.missing.size && !this.unanswered.size && !this.older.size
     const waiting = await this.bot.agent.waiting().catch(error => { this.log('could not list what is waiting', error); return [] as string[] })
     const known = new Map([...this.tracked.values()].map(item => [item.id, item]))
     if (certain && this.starting === 0) for (const id of waiting) if (!known.has(id) && !this.dismissed.has(id)) await this.adopt(id).catch(error => this.log('could not open a thread', error))
     // Finished work can still get a last word, for example after a merge, and long work has no hurry.
     const round = this.round++
     for (const [index, item] of [...this.tracked.values()].entries()) {
+      // Once its thread is open, nobody can add to a request anymore. What was added while it was off goes first.
+      if (!item.thread && this.late.has(item.channel)) continue
       const age = Date.now() - Math.max(item.sent, SnowflakeUtil.timestampFrom(item.key))
       const pace = waiting.includes(item.id) ? 1 : item.status === 'done' ? (age < 86_400_000 ? 20 : 400) : age < 300_000 ? 1 : 3
       // Not all at once, so a long list of finished work never holds up what is going on now.
@@ -201,7 +242,7 @@ export class DiscordBot {
   }
   private async show(item: Tracked, now: Conversation) {
     const open = new Set(now.asks.map(ask => askKey(ask)))
-    for (const [key, posted] of item.asks) if (!open.has(key) && !posted.closed) await this.close(item, posted, 'already taken care of')
+    for (const [key, posted] of item.asks) if (!open.has(key) && !posted.closed) { posted.gone = controls(posted.parts).length > 0; await this.close(item, posted, 'already taken care of') }
     for (const ask of now.asks) {
       const key = askKey(ask)
       const posted = item.asks.get(key)
@@ -268,7 +309,7 @@ export class DiscordBot {
   private follow(message: Pick<DiscordMessage, 'id' | 'channelId' | 'url'>, name: string, id: string, requester: string, before: Partial<Tracked> = {}) {
     const item: Tracked = {
       key: message.id, channel: message.channelId, url: message.url, name: clip(oneLine(name), 100), id, requester, seen: new Set(),
-      status: 'working', own: false, lost: false, asks: new Map(), sent: Date.now(), since: Date.now(), spoke: false, linked: false, heard: Date.now(), queue: [], waiting: [], aside: [], ...before,
+      status: 'working', own: false, lost: false, asks: new Map(), sent: Date.now(), since: Date.now(), spoke: false, linked: false, heard: Date.now(), queue: [], marking: Promise.resolve(), passing: Promise.resolve(), waiting: [], aside: [], ...before,
     }
     this.tracked.set(item.key, item)
     return item
@@ -334,10 +375,19 @@ export class DiscordBot {
     return this.follow(post, this.clean(post), id, this.owner.id, { own: true, linked: true, sent: 0, since: undefined, seen, status: now.messages.some(message => !seen.has(message.id)) ? 'working' : now.status })
   }
   private async resume(message: DiscordMessage) {
-    if (this.mine(message)) { await this.behind(message); this.unanswered.delete(message.id); return }
+    const thread = this.client.channels.cache.get(message.id)
+    if (thread?.isThread()) return this.recover(thread as ThreadChannel)
+    if (this.mine(message)) return this.behind(message)
     const id = await this.bot.agent.find(message.url)
-    this.unanswered.delete(message.id)
-    if (id && !this.tracked.has(message.id)) this.follow(message, this.clean(message), id, this.meet(message.author).id, { sent: message.createdTimestamp, since: message.createdTimestamp })
+    return this.tracked.get(message.id) ?? (id ? this.follow(message, this.clean(message), id, this.meet(message.author).id, { sent: message.createdTimestamp, since: message.createdTimestamp }) : undefined)
+  }
+  /** The message its thread opens under: the one the bot posted for it, or the request itself. */
+  private opening(message: DiscordMessage) {
+    for (const { id } of this.bot.channels) {
+      const post = (this.client.channels.cache.get(id) as TextChannel | undefined)?.messages.cache.find(other => this.mine(other) && other.content.includes(`](${message.url})`))
+      if (post) return post
+    }
+    return message
   }
 
   // ---- what people say, passed on to the agent
@@ -350,6 +400,15 @@ export class DiscordBot {
     const here = (name: string) => place?.people?.includes(name) ?? true
     const listed = this.bot.people.find(person => person.id === user.id)
     return (listed && here(listed.name)) || this.bot.roles.some(role => here(role.name) && member?.roles.cache.has(role.id)) ? this.meet(user) : undefined
+  }
+  /** Messages that were looked up don't bring the roles of who wrote them. */
+  private async sender(message: DiscordMessage<true>, place?: Place) {
+    const who = `${message.guildId}:${message.author.id}`
+    if (!message.member && this.bot.roles.length) {
+      if (!this.members.has(who)) this.members.set(who, message.guild.members.fetch(message.author.id).catch(() => undefined))
+      await this.members.get(who)
+    }
+    return this.person(message.author, message.member, place)
   }
   private meet(user: User): Person {
     const known = this.everyone.find(person => person.id === user.id) ?? { id: user.id, name: this.called(user), owner: false }
@@ -367,6 +426,45 @@ export class DiscordBot {
       const channel = this.client.channels.cache.get(id)
       return channel && 'name' in channel ? channel.name ?? undefined : undefined
     })
+  }
+
+  /** Finds what people wrote while it was off. A mark or a post of its own shows that a copy was there, and heard everything before it. */
+  private async missed(found: DiscordMessage[]) {
+    const oldest = String(SnowflakeUtil.generate({ timestamp: Date.now() - tooOld }))
+    const threads = [...this.missing.values()].filter(thread => (thread.lastMessageId ?? '') > oldest)
+    for (const messages of await Promise.all(threads.map(thread => thread.messages.fetch({ limit: 100 })))) found.push(...messages.values())
+    // An agent can post in the channel without kaskord, but it doesn't reply there.
+    const signs = found.filter(message => message.reactions.cache.some(reaction => reaction.me) || (this.mine(message) && !message.system && (message.channel.isThread() || message.reference)))
+    const from = [oldest, ...signs.map(message => message.id)].sort().at(-1)!
+    for (const message of found.sort((a, b) => a.id < b.id ? -1 : 1)) {
+      if (message.id <= from || message.author.bot || message.system || message.hasThread || this.heard.has(message.id)) continue
+      this.past.add(message.id)
+      this.heard.set(message.id, Date.now())
+      this.late.set(message.channelId, [...this.late.get(message.channelId) ?? [], message])
+    }
+  }
+  private async hear(message: DiscordMessage, ready: Promise<void>) {
+    if (this.heard.has(message.id)) return
+    if (Date.now() < this.shared) this.heard.set(message.id, Date.now())
+    await ready
+    const line = this.late.get(message.channelId)
+    if (line) line.push(message)
+    else await this.message(message)
+  }
+  private async catchUp(where: string, messages: DiscordMessage[]) {
+    const place = this.bot.channels.find(({ id }) => id === where)
+    // The model takes a moment for each one, so it hears about all of them at once. It remembers what it said.
+    if (place?.untagged) for (const message of messages) void this.picked(message as DiscordMessage<true>, place)
+    for (let message; !this.stopped && (message = messages.shift());) await this.message(message).catch(error => this.log('could not handle a message', error))
+    this.late.delete(where)
+  }
+  /** While it is updated, two copies hear everything. The older one marks what it takes right away, so the new one waits for that, and leaves it alone. */
+  private async taken(message: DiscordMessage, place?: Place): Promise<boolean> {
+    if (Date.now() > this.shared) return false
+    // The model gets five seconds to decide, and the mark comes after that.
+    const until = (this.heard.get(message.id) ?? 0) + (place?.decide || place?.untagged ? 8_000 : 3_000)
+    await new Promise(resolve => setTimeout(resolve, Math.max(0, until - Date.now())))
+    return this.marked.has(message.id)
   }
 
   private async message(message: DiscordMessage) {
@@ -397,7 +495,14 @@ export class DiscordBot {
     const request = !thread && tagged ? this.tracked.get(message.reference?.messageId ?? '') ?? (picked ? this.fresh(message) : undefined) : undefined
     const item = thread || post ? await (thread ? this.recover(thread) : this.behind(post!)).catch(error => { this.log(`could not pick up ${thread?.name ?? 'a post'}`, error); return null }) : request?.thread ? undefined : request
     if (item === undefined && (!tagged || !place)) return
-    const person = this.person(message.author, message.member, place)
+    if (await this.taken(message, place)) {
+      if (!item) this.older.set((post ?? message).id, post ?? message)
+      else if (!stops.test(this.clean(message))) { item.waiting.push(message); this.sent(item) }
+      return
+    }
+    // Without a mark, the next copy takes it.
+    if (this.stopped) return
+    const person = await this.sender(message, place)
     if (!person) { if (tagged) await message.reply(this.stranger); return }
     if (item === null) { await message.reply(offline); return }
     if (!item && thread && !post && !place!.inside_threads) { await message.reply('tag me in the channel, and i\'ll open a new thread.'); return }
@@ -408,7 +513,10 @@ export class DiscordBot {
       const idle = this.idle(item, message, decide)
       if (!decide.watching && await idle) { item.aside.push(message); return }
     }
-    void message.react(reactions.working).catch(() => undefined)
+    const mark = message.react(reactions.working).then(() => true, () => false)
+    // Where it can't leave a mark, nothing shows what was passed on before.
+    if (this.past.has(message.id) && !await mark) return
+    item.marking = Promise.all([item.marking, mark])
     item.queue.push(message)
     clearTimeout(item.timer)
     item.timer = setTimeout(() => void this.flush(item), this.bot.agent.settle)
@@ -429,14 +537,16 @@ export class DiscordBot {
   }
   /** Whether this bot gets a message in the channel that nobody was tagged in. */
   private async picked(message: DiscordMessage<true>, place: Place | undefined): Promise<boolean> {
-    if (!place?.untagged || !this.bot.decide || !this.clean(message) || wordless(message.content) || !this.person(message.author, message.member, place)) return false
+    if (!place?.untagged || !this.bot.decide || !this.clean(message) || wordless(message.content) || !await this.sender(message, place)) return false
     // Whoever is tagged was picked already, and so was a bot that gets a reply.
     if (message.mentions.repliedUser?.bot || /<@[!&]?\d+>/.test(message.content)) return false
     return await this.bot.decide.pick(place.id, message.url, async () => ({ channel: `#${message.channel.name}`, earlier: await this.earlier(message), message: this.words(message, 2000) })) === this.bot.name
   }
   /** What was said right before, for the model that decides. */
   private async earlier(message: DiscordMessage<true>): Promise<Said[]> {
-    const others = [...(await message.channel.messages.fetch({ before: message.id, limit: 8 })).values()]
+    // What came before a late message was looked up with it.
+    const others = this.past.has(message.id) ? [...message.channel.messages.cache.values()].filter(other => other.id < message.id).sort((a, b) => a.id < b.id ? 1 : -1).slice(0, 8)
+      : [...(await message.channel.messages.fetch({ before: message.id, limit: 8 })).values()]
     return others.filter(other => other.content && (message.channel.isThread() || message.createdTimestamp - other.createdTimestamp < 3_600_000)).reverse().map(other => this.words(other, 500))
   }
   private words(message: DiscordMessage, max: number): Said {
@@ -461,7 +571,8 @@ export class DiscordBot {
 
   /** What the same person asked here a moment ago. Without a tag, a second message is more of the same. */
   private fresh(message: DiscordMessage) {
-    return [...this.tracked.values()].findLast(item => !item.spoke && item.requester === message.author.id && Date.now() - item.sent < 300_000
+    return [...this.tracked.values()].findLast(item => !item.spoke && item.requester === message.author.id
+      && message.createdTimestamp - (item.waiting.at(-1)?.createdTimestamp ?? SnowflakeUtil.timestampFrom(item.key)) < 300_000
       && (item.channel === message.channelId || item.waiting.some(other => other.channelId === message.channelId)))
   }
 
@@ -485,7 +596,8 @@ export class DiscordBot {
     if (!text) { await message.reply('tell me what you need, in the same message.'); return }
     this.starting++
     try {
-      await message.react(reactions.working).catch(() => undefined)
+      const mark = await message.react(reactions.working).then(() => true, () => false)
+      if (this.past.has(message.id) && !mark) return
       const images = await this.images([message])
       const background = await this.background(message, place, post, thread)
       const moved = thread || place.open_in ? await this.move(message, person, text, place) : undefined
@@ -546,14 +658,24 @@ export class DiscordBot {
       return { name: file.name, type: file.contentType!.split(';')[0]!, base64: Buffer.from(await response.arrayBuffer()).toString('base64') }
     }))
   }
-  private async flush(item: Tracked) {
+  /** One after the other, so nothing overtakes what was written before it. */
+  private flush(item: Tracked) {
     clearTimeout(item.timer)
+    return item.passing = item.passing.then(() => this.deliver(item))
+  }
+  private async deliver(item: Tracked) {
     // Deciding can take longer for one message than for the next.
     const messages = item.queue.splice(0).sort((a, b) => a.id < b.id ? -1 : 1)
-    // Messages from different people stay apart, so nobody's words are sent as someone else's.
+    // Marked before it is passed on, because the mark tells the next copy.
+    await item.marking
+    const late = (message: DiscordMessage) => this.past.has(message.id)
+    // What the agent did in the meantime comes first. It isn't an answer to these, and they may not fit it anymore.
+    if (messages.some(late)) await this.refresh(item)
+    // Messages from different people stay apart, so nobody's words are sent as someone else's. Neither does a late "stop" become part of what came after it.
     const groups: DiscordMessage[][] = []
     for (const message of messages) {
-      if (groups.at(-1)?.[0]?.author.id === message.author.id) groups.at(-1)!.push(message)
+      const before = groups.at(-1)?.at(-1)
+      if (before?.author.id === message.author.id && late(before) === late(message) && !(late(before) && stops.test(this.clean(before)))) groups.at(-1)!.push(message)
       else groups.push([message])
     }
     for (const group of groups) {
@@ -565,17 +687,22 @@ export class DiscordBot {
         await this.pass(item, { from, text: texts.join('\n\n'), images: await this.images(group), url: last.url }, last)
       } catch (error) {
         this.log('could not pass a message on', error)
-        await this.unmark(item)
-        await last.reply(error instanceof Refusal ? error.message : unsure).catch(() => undefined)
+        // The mark stays until there is a reply, so one of them always shows that this was handled.
+        await last.reply(error instanceof Refusal ? error.message : unsure).then(() => this.unmark(item), () => undefined)
       }
     }
   }
   /** Typing in the thread answers the question, when there is exactly one. Otherwise "stop" stops the work. */
   private async pass(item: Tracked, message: Incoming, last: DiscordMessage) {
-    const open = [...item.asks].filter(([, posted]) => !posted.closed && posted.ask?.questions.length)
+    const late = this.past.has(last.id)
+    // Nobody answers a question that wasn't there yet.
+    const seen = [...item.asks].filter(([, posted]) => posted.message < last.id)
+    if (late && seen.some(([, posted]) => posted.gone)) throw new Refusal('that was already answered.')
+    const open = seen.filter(([, posted]) => !posted.closed && posted.ask?.questions.length)
     const [key, posted] = open[0] ?? []
     if (open.length === 1 && key && posted?.ask?.questions.length === 1) return this.reply(item, key, message.from, message.url, [read(posted.ask, message.text)])
     if (stops.test(message.text)) {
+      if (late && item.spoke) throw new Refusal("i was off when you wrote that, and there's news since. write stop again if you still want me to.")
       await this.bot.agent.stop(item.id, message.from)
       item.sent = 0
       await last.reply('stopped.')

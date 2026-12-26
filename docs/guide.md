@@ -28,9 +28,21 @@ docker build -t kaskord .
 docker run --env-file .env -v ./kaskord.yaml:/app/kaskord.yaml kaskord
 ```
 
-it only makes outgoing connections, so it runs anywhere a small process can stay up. run one copy. two would both answer.
+it only makes outgoing connections, so it runs anywhere a small process can stay up. run one copy. two would both answer, except [during an update](#restarts-and-updates).
 
-it saves nothing. after a restart it finds its threads in discord, asks the agent what happened and posts what's missing. old buttons keep working. the one thing it can't catch up on is what people wrote while it was off, so write that again.
+### restarts and updates
+
+it saves nothing. after a restart it finds its threads in discord, asks the agent what happened and posts what's missing. old buttons keep working.
+
+what people wrote while it was off goes to the agent then, in order, as if it had just been written. some of it has to be written again:
+
+- anything older than an hour. by then, people have usually moved on or asked somewhere else.
+- a message it may have passed on before it stopped. it never sends one twice, so when in doubt, it leaves it alone.
+- an answer, when that question isn't open anymore, and a "stop", when the agent has said something new since. it tells you about both.
+
+it goes by its reactions, so it needs the permission to add them.
+
+in an update, the old copy and the new one can overlap for up to three minutes. each message still goes through once. in that time the new one takes 3 seconds longer to react, or 8 where [a model decides](#when-people-talk-to-each-other), to see if the old one has it.
 
 ## the config
 

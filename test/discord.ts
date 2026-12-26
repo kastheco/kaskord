@@ -14,6 +14,10 @@ export class FakeDiscord {
   readonly typing = new Set<string>()
   /** The roles people have, by their id. */
   readonly roles = new Map<string, string[]>()
+  /** Who wrote something, by their id. */
+  private readonly users = new Map<string, Any>()
+  /** Messages the bot may not react to. */
+  readonly untouchable = new Set<string>()
   modal?: Any
   commands: Any[] = []
   requests: string[] = []
@@ -107,6 +111,8 @@ export class FakeDiscord {
     const id = this.id()
     const message = { id, channel_id: where, guild_id: guild, content: '', components: [], embeds: [], attachments: [], mentions: [...String(body.content ?? '').matchAll(/<@(\d+)>/g)].map(match => this.user(match[1]!, 'x', match[1] === me)), mention_roles: [], mention_everyone: false, pinned: false, tts: false, type: 0, timestamp: new Date().toISOString(), edited_timestamp: null, ...body }
     this.messages.set(where, [...this.in(where), message])
+    this.users.set(body.author.id, body.author)
+    if (this.channels.has(where)) this.channels.get(where)!.last_message_id = message.id
     return message
   }
   private async serve(req: IncomingMessage, res: ServerResponse) {
@@ -127,7 +133,7 @@ export class FakeDiscord {
     }
     if (at(/^\/guilds\/\d+\/channels$/)) return send([...this.channels.values()])
     if ((m = at(/^\/users\/(\d+)$/))) return send(this.user(m[1]!, 'x'))
-    if ((m = at(/^\/guilds\/\d+\/members\/(\d+)$/))) return send({ user: this.user(m[1]!, 'x'), ...this.member({ id: m[1]! }) })
+    if ((m = at(/^\/guilds\/\d+\/members\/(\d+)$/))) return send({ user: this.users.get(m[1]!) ?? this.user(m[1]!, 'x'), ...this.member({ id: m[1]! }) })
     if ((m = at(/^\/channels\/(\d+)\/messages$/)) && this.closed.has(m[1]!)) return send({ message: 'Missing Access', code: 50001 }, 403)
     if (at(/^\/applications\/\d+\/guilds\/\d+\/commands$/, 'PUT')) { this.commands = body as Any[]; return send(this.commands.map(command => ({ id: this.id(), application_id: me, version: '1', default_member_permissions: null, ...command }))) }
     if ((m = at(/^\/channels\/(\d+)$/))) return this.channels.has(m[1]!) ? send(this.channels.get(m[1]!)) : send({ message: 'Unknown Channel', code: 10003 }, 404)
@@ -142,7 +148,10 @@ export class FakeDiscord {
     if ((m = at(/^\/channels\/(\d+)\/typing$/, 'POST'))) { this.typing.add(m[1]!); return send(undefined, 204) }
     if ((m = at(/^\/channels\/(\d+)\/messages$/, 'POST'))) {
       const twin = body.enforce_nonce && this.in(m[1]!).find(message => message.nonce === body.nonce)
-      return send(twin || this.save(m[1]!, { ...body, author: this.user(me, 'builder', true) }))
+      const message = twin || this.save(m[1]!, { ...body, author: this.user(me, 'builder', true) })
+      // The bot hears its own messages, too.
+      if (!twin) this.dispatch('MESSAGE_CREATE', message)
+      return send(message)
     }
     if ((m = at(/^\/channels\/(\d+)\/messages$/))) {
       const after = url.searchParams.get('after'), before = url.searchParams.get('before'), limit = Number(url.searchParams.get('limit') ?? 50)
@@ -157,9 +166,11 @@ export class FakeDiscord {
       if (req.method === 'PATCH') Object.assign(message, body)
       return send(this.whole(message))
     }
-    if ((m = path.match(/^\/channels\/\d+\/messages\/(\d+)\/reactions\/(.+)\/@me$/))) {
-      const set = this.reactions.get(m[1]!) ?? new Set(); this.reactions.set(m[1]!, set)
-      if (req.method === 'PUT') set.add(m[2]!); else set.delete(m[2]!)
+    if ((m = path.match(/^\/channels\/(\d+)\/messages\/(\d+)\/reactions\/(.+)\/@me$/))) {
+      const [, where, id, name] = m as unknown as [string, string, string, string]
+      if (this.untouchable.has(id)) return send({ message: 'Missing Permissions', code: 50013 }, 403)
+      const set = this.reactions.get(id) ?? new Set(); this.reactions.set(id, set)
+      if (req.method === 'PUT') { set.add(name); this.emote(this.user(me, 'builder', true), { id, channel_id: where }, name) } else set.delete(name)
       return send(undefined, 204)
     }
     if (at(/^\/interactions\/\d+\/\d+\/callback$/, 'POST')) { if (body.type === 9) this.modal = body.data; else if (body.type === 4) this.private.push(body.data); return send({ interaction: { id: '1', type: 3 } }) }
