@@ -46,7 +46,7 @@ for the last two, it tells you.
 
 it goes by its reactions, so it needs the permission to add them.
 
-in an update, the old copy and the new one can overlap for up to three minutes. in that time the new one waits 8 to 16 seconds before it takes a message, also a "stop", to see if the old one has it. leave ten seconds between two updates, and keep the machine's clock right.
+in an update, the old copy and the new one can overlap for up to three minutes. in that time the new one waits 8 to 16 seconds before it takes a message, also a "stop", to see if the old one has it. leave a minute between two updates, and keep the machine's clock right.
 
 ## the config
 

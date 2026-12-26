@@ -379,6 +379,20 @@ describe('while an older copy is still there', () => {
     await pause(500)
     expect(agent.heard.toSorted()).toEqual(['ben: long work', 'mia: and the window'])
   })
+  it('takes everything once when two updates follow each other and a model takes its time', async () => {
+    const slow = { watching: false, idle: async () => { await pause(1_000); return false }, pick: async () => { await pause(1_000); return 'builder' } } as unknown as NonNullable<Bot['decide']>
+    const rules = ', decide: true, untagged: our apps'
+    const first = await launch(rules, { decide: slow })
+    const thread = await begin()
+    await first.stop()
+    Object.assign(await launch(rules, { decide: slow }), { began: Date.now() - 60_000 })
+    await launch(rules, { decide: slow })
+    discord.say(mia, channel, 'the lamp is broken, long')
+    discord.say(ben, thread, 'and the long window')
+    await hears(2)
+    await pause(2_500)
+    expect(agent.heard.toSorted()).toEqual(['ben: and the long window', 'mia: the lamp is broken, long'])
+  })
   it('takes everything once before there is a thread, and when the agent is slow to look something up', async () => {
     await launch()
     const first = tag(mia, 'long first')
@@ -499,6 +513,59 @@ it('never joins a picked answer with what comes right after it', async () => {
   expect(agent.heard).toEqual(['which colour? = red', 'mia: and tell me when it is dry'])
 })
 
+describe('what comes after an answer', () => {
+  const asked = async () => {
+    await launch()
+    const thread = await begin()
+    agent.settle = 100
+    agent.ask('job-0', 'which colour?', 'red', 'blue')
+    discord.say(mia, thread, 'pick one')
+    const card = await find(thread, /which colour\?/)
+    await find(thread, 'answer first.')
+    return { thread, card }
+  }
+  it('goes out right away, and before a stop', async () => {
+    const { thread, card } = await asked()
+    // Like warp, it takes a message while it still shows the question.
+    agent.lingers = 3_000
+    agent.send = async (_, { text }) => { agent.heard.push(text.split('\n')[0]!) }
+    discord.click(mia, card, 'red')
+    await hears(1)
+    discord.say(ben, thread, 'first')
+    await pause(250)
+    discord.say(ben, thread, 'second')
+    await pause(250)
+    discord.say(mia, thread, 'stop')
+    await find(thread, 'stopped.')
+    expect(agent.heard).toEqual(['which colour? = red', 'first', 'second', 'stop'])
+  })
+  it('is cancelled by a stop when it still waits for the answer to arrive, also when stopping takes longer', async () => {
+    const { thread } = await asked()
+    agent.lingers = 900
+    const stop = agent.stop.bind(agent)
+    agent.stop = async id => { await pause(2_000); return stop(id) }
+    discord.say(mia, thread, 'red')
+    discord.say(mia, thread, 'and the window')
+    discord.say(ben, thread, 'and the roof')
+    await hears(1)
+    discord.say(ben, thread, 'stop')
+    await find(thread, 'stopped.')
+    await pause(500)
+    expect(agent.heard).toEqual(['which colour? = red', 'stop'])
+    expect(discord.said(thread).filter(text => text === 'somebody said stop before i got to this.')).toHaveLength(2)
+  })
+  it('never holds up a stop that was sent in the same go', async () => {
+    const { thread } = await asked()
+    agent.lingers = 3_000
+    discord.say(mia, thread, 'red')
+    discord.say(ben, thread, 'and the roof')
+    discord.say(mia, thread, 'stop')
+    await until('the stop', () => agent.heard.includes('stop'), 1_000)
+    await pause(3_500)
+    expect(agent.heard).toEqual(['which colour? = red', 'stop'])
+  })
+})
+
 it('goes offline when it cannot start', async () => {
   const bot = launch('', {}, ', "100000000000000099"')
   await expect(bot).rejects.toThrow("can't see channel")
@@ -536,6 +603,30 @@ it('asks the model about late messages without looking up what came before each 
   // Once for the start, and once for the background of the request.
   expect(discord.requests.filter(request => request === `GET /channels/${channel}/messages`)).toHaveLength(2)
 }, 30_000)
+
+it('asks the model about all late messages at once, so a new tag does not wait for each of them', async () => {
+  const picks = new Map<string, Promise<undefined>>()
+  // It remembers what it said, like the real one.
+  const decide = { watching: false, idle: async () => false, pick: (_: string, url: string) => { const known = picks.get(url) ?? pause(1_000).then(() => undefined); picks.set(url, known); return known } } as unknown as NonNullable<Bot['decide']>
+  const bot = await launch(', untagged: our apps', { decide })
+  await begin()
+  await bot.stop()
+  for (let n = 0; n < 6; n++) discord.say(ben, channel, `chat ${n}`)
+  await launch(', untagged: our apps', { decide })
+  const began = Date.now()
+  tag(mia, 'fix the lamp')
+  await hears(1)
+  expect(Date.now() - began).toBeLessThan(4_000)
+})
+
+it('leaves no mark on a reply to its post that says nothing', async () => {
+  await launch()
+  const post = discord.own('sales went up')
+  const bare = discord.answer(ben, post, `<@${me}>`)
+  await find(channel, 'tell me what you need')
+  await pause(200)
+  expect(discord.marks(bare.id)).toBe('')
+})
 
 it('looks into a thread once more only when something was written there in the last hour', async () => {
   const bot = await launch()
