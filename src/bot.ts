@@ -448,12 +448,15 @@ export class DiscordBot {
     const good = reaction.emoji.name?.startsWith('👍')
     if ((!good && !reaction.emoji.name?.startsWith('👎')) || user.id === this.client.user!.id) return
     const message = await reaction.message.fetch()
-    if (!this.mine(message) || !message.inGuild() || !message.channel.isThread()) return
-    const thread = message.channel as ThreadChannel
-    const from = this.person(await user.fetch(), await message.guild.members.fetch(user.id).catch(() => null), this.bot.channels.find(({ id }) => id === thread.parentId))
-    const item = from && await this.recover(thread)
-    const answer = item && answerIn((await this.read(item.id)).messages, message.content)
-    if (answer) await this.bot.agent.rate!(item.id, answer.id, { from, good: !!good, gone })
+    if (!this.mine(message) || !message.inGuild()) return
+    const thread = message.channel.isThread() ? message.channel as ThreadChannel : undefined
+    const place = this.bot.channels.find(({ id }) => id === (thread ? thread.parentId : message.channelId))
+    const from = place && this.person(await user.fetch(), await message.guild.members.fetch(user.id).catch(() => null), place)
+    if (!from) return
+    // Something the bot posted in the channel by itself counts too. Looking its conversation up is enough, nobody has to talk there yet.
+    const id = thread ? (await this.recover(thread))?.id : this.tracked.get(message.id)?.id ?? await this.bot.agent.find(message.url)
+    const answer = id && answerIn((await this.read(id)).messages, message.content)
+    if (answer) await this.bot.agent.rate!(id, answer.id, { from, good: !!good, gone })
   }
 
   /** What the same person asked here a moment ago. Without a tag, a second message is more of the same. */

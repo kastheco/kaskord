@@ -11,7 +11,11 @@ export const langsmithConfig = z.strictObject({
   /** For managed agents with `auth: "backend"`: the value of MDA_INGRESS_SECRET. */
   secret: z.string().min(1).optional(),
   /** Where thumbs on its answers are saved. With an `api_key`, that key is used when this is left out. */
-  feedback: z.strictObject({ key: z.string().min(1), url: z.url().default('https://api.smith.langchain.com') }).optional(),
+  feedback: z.strictObject({
+    key: z.string().min(1), url: z.url().default('https://api.smith.langchain.com'),
+    /** The id of the tracing project. LangSmith's cloud refuses feedback without it from february 15, 2027. */
+    project: z.uuid().optional(),
+  }).optional(),
 })
 
 const uuid = (text: string) => createHash('sha256').update(text).digest('hex').replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*$/, '$1-$2-8$3-8$4-$5')
@@ -22,6 +26,7 @@ const threadSchema = z.object({
   metadata: z.record(z.string(), z.unknown()).nullish(), values: z.record(z.string(), z.unknown()).nullish(),
   interrupts: z.record(z.string(), z.array(interruptSchema)).nullish(),
 })
+const stateSchema = z.object({ created_at: z.string(), values: z.record(z.string(), z.unknown()).nullish() })
 const messageSchema = z.object({ id: z.string().nullish(), type: z.string().optional(), role: z.string().optional(), content: z.unknown(), tool_calls: z.array(z.object({ name: z.string() })).nullish().catch(undefined) })
 const blockSchema = z.object({ type: z.string(), text: z.string().optional(), thinking: z.string().optional(), reasoning: z.string().optional(), summary: z.array(z.object({ text: z.string() })).optional() })
 const text = z.string().trim().min(1)
@@ -99,14 +104,15 @@ export class LangsmithAgent implements Agent {
     if (feedback) this.rate = (id, message, rating) => this.save(feedback, id, message, rating)
   }
   /** Feedback belongs to a run, and in LangSmith a run is found by the id it has here. */
-  private async save({ key, url }: { key: string; url: string }, id: string, message: string, { from, good, gone }: Rating) {
+  private async save({ key, url, project }: { key: string; url: string; project?: string | undefined }, id: string, message: string, { from, good, gone }: Rating) {
     // The same thumb always has the same id, so it can be taken away again without keeping a list.
     const thumb = uuid(`${id}:${message}:${from.id}:${good}`)
     const at = `${url.replace(/\/$/, '')}/api/v1/feedback`
     const headers = { 'x-api-key': key }
     if (gone) return void await request(`${at}/${thumb}`, { method: 'DELETE', headers })
     const run = await this.origin(id, message)
-    if (run) await request(at, { method: 'POST', headers, body: { id: thumb, run_id: run, key: 'thumbs', score: good ? 1 : 0, feedback_source: { type: 'api', metadata: { kaskord: this.name, from: from.name } } } }).catch(error => {
+    if (!run) throw new Refusal(`nothing says which run wrote message ${message} in ${id}`)
+    await request(at, { method: 'POST', headers, body: { id: thumb, run_id: run, ...(project ? { session_id: project } : {}), key: 'thumbs', score: good ? 1 : 0, feedback_source: { type: 'api', metadata: { kaskord: this.name, from: from.name } } } }).catch(error => {
       // It is saved already.
       if (!(error instanceof RequestError && error.status === 409)) throw error
     })
@@ -114,11 +120,15 @@ export class LangsmithAgent implements Agent {
   /** The run that wrote a message: the oldest one that has it. Servers don't agree on which run comes first. */
   private async origin(id: string, message: string): Promise<string | undefined> {
     const runs = z.array(z.object({ run_id: z.string(), created_at: z.string() })).parse(await this.call(`/threads/${id}/runs?limit=100`)).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+    /** The newest state with this metadata, when it has the message. */
+    const having = async (metadata: Record<string, string>) => z.array(stateSchema).parse(await this.call(`/threads/${id}/history`, { limit: 1, metadata }))
+      .find(state => z.array(messageSchema).catch([]).parse(state.values?.messages).some(({ id }) => id === message))
+    // Saved here before the first run, so a run from somewhere else wrote it. Only the thread can say which one.
+    const saved = await having({ source: 'update' })
+    if (saved && runs.every(run => Date.parse(saved.created_at) < Date.parse(run.created_at))) return z.uuid().safeParse((await this.thread(id)).metadata?.run).data
     let found: string | undefined
     for (const { run_id } of runs) {
-      const [state] = z.array(z.object({ values: z.record(z.string(), z.unknown()).nullish() })).parse(await this.call(`/threads/${id}/history`, { limit: 1, metadata: { run_id } }))
-      const has = z.array(messageSchema).catch([]).parse(state?.values?.messages).some(({ id }) => id === message)
-      if (has) found = run_id
+      if (await having({ run_id })) found = run_id
       else if (found) break
     }
     return found

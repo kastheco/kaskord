@@ -116,8 +116,8 @@ export function formModal(id: string, ask: Ask) {
 
 /** Only letters and numbers count, so a change in how things are shown makes no difference. */
 const bare = (text = '') => withoutPage(text).replace(/\]\([^)]*\)|<[@#t][^>]*>/g, '').replace(/[^\p{L}\p{N}]/gu, '')
-/** The answer that something in the thread is, or is a part of. */
-export const answerIn = (messages: Message[], posted: string) => messages.findLast(message => bare(posted) && pieces(message.text).some(piece => bare(piece) === bare(posted)))
+/** The answer that something the bot said is, or is a part of. What it posts by itself is never cut, so that can be longer than a piece. */
+export const answerIn = (messages: Message[], posted: string) => messages.findLast(message => bare(posted) && [message.text, ...pieces(message.text)].some(piece => bare(piece) === bare(posted)))
 /** After a restart, what stands in the thread shows which answers were given. `posted` is what the bot said there, oldest first. */
 export function caughtUp(messages: Message[], posted: string[]): Set<string> {
   let at = -1

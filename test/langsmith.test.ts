@@ -12,6 +12,7 @@ const url = `http://localhost:${port}`
 let server: ChildProcess, discord: FakeDiscord, bot: DiscordBot
 const mia = { id: '200000000000000001', username: 'mia', global_name: 'mia', discriminator: '0', avatar: null }
 const ben = { ...mia, id: '200000000000000002', username: 'ben', global_name: 'ben' }
+const project = '01a2aaaa-0000-7000-8000-000000000000'
 const stranger = { ...mia, id: '200000000000000009', username: 'eve', global_name: 'eve' }
 const config = (assistant: string) => `
 bots:
@@ -202,9 +203,9 @@ describe('something the bot posted by itself', () => {
   const call = (path: string, body: object) => fetch(`${url}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(response => response.json() as Promise<any>)
   const link = (post: { id: string }) => `https://discord.com/channels/${guild}/${channel}/${post.id}`
   /** A post whose conversation was saved with it, the way a nightly run does. */
-  const recorded = async (words: string) => {
+  const recorded = async (words: string, more = {}) => {
     const post = discord.own(words)
-    const { thread_id } = await call('/threads', { metadata: { kaskord: 'helper', discord: link(post), graph_id: 'agent' } })
+    const { thread_id } = await call('/threads', { metadata: { kaskord: 'helper', discord: link(post), graph_id: 'agent', ...more } })
     await call(`/threads/${thread_id}/state`, { values: { messages: [{ type: 'human', content: 'the nightly run', id: 'h' }, { type: 'ai', content: words, id: 'a' }] } })
     return { post, id: thread_id as string }
   }
@@ -262,6 +263,39 @@ describe('something the bot posted by itself', () => {
     expect(await call('/threads/search', { metadata: { discord: link(post) } })).toHaveLength(1)
   })
 
+  it('takes a thumb for the run that wrote it, before and after someone replies', async () => {
+    const run = '01a2bbbb-0000-7000-8000-000000000000'
+    const { calls, close } = await thumbs()
+    const { post, id } = await recorded('tonight sales went up', { run })
+    // As long as discord allows, which is more than kaskord puts in one message.
+    const { post: long } = await recorded('sales went up. '.repeat(131), { run })
+    const { post: unknown } = await recorded('written by hand')
+    discord.emote(stranger, post, '👍')
+    discord.emote(ben, discord.own('no conversation behind this'), '👍')
+    discord.emote(ben, post, '👍')
+    const good = await until('the thumb', () => calls[0])
+    expect(good.body).toMatchObject({ run_id: run, score: 1, feedback_source: { metadata: { from: 'ben' } } })
+    discord.emote(ben, long, '👎')
+    expect((await until('the thumb on the long one', () => calls[1])).body).toMatchObject({ run_id: run, score: 0 })
+    // A thumb is not a conversation.
+    expect(discord.threads.filter(thread => [post.id, long.id].includes(thread.id))).toHaveLength(0)
+
+    for (const other of [post, unknown]) discord.answer(ben, other, 'why is that?')
+    const answer = await find(post.id, /you said: why is that\?/)
+    await find(unknown.id, /you said: why is that\?/)
+    // The run that answered has the post in its state, but didn't write it.
+    discord.emote(mia, unknown, '👎')
+    await until('the refusal', () => vi.mocked(console.error).mock.calls.some(([line]) => String(line).includes('nothing says which run wrote')))
+    discord.emote(mia, post, '👎')
+    expect((await until('the later thumb', () => calls[2])).body).toMatchObject({ run_id: run, score: 0, feedback_source: { metadata: { from: 'mia' } } })
+    discord.emote(mia, answer, '👍')
+    const [replied] = await fetch(`${url}/threads/${id}/runs`).then(response => response.json()) as any[]
+    expect((await until('the thumb on the reply', () => calls[3])).body).toMatchObject({ run_id: replied.run_id, score: 1 })
+    discord.emote(ben, post, '👍', true)
+    expect(await until('it is gone', () => calls[4])).toMatchObject({ method: 'DELETE', path: `/api/v1/feedback/${good.body.id}` })
+    close()
+  })
+
   it('is background for a request without a reply, also when it is older', async () => {
     discord.own('sales went up')
     const thread = await ask('what do you make of it?')
@@ -277,7 +311,8 @@ it('lists what is waiting for someone', async () => {
   expect(discord.commands.map(command => command.name)).toEqual(['helper'])
 })
 
-it('saves a thumb on an answer in langsmith, for the run that wrote it, and takes it back', async () => {
+/** A stand-in for langsmith's feedback, and the bot started again with it. */
+async function thumbs() {
   const calls: { method: string; path: string; body: any }[] = []
   const store = createServer(async (req, res) => {
     let raw = ''
@@ -288,11 +323,16 @@ it('saves a thumb on an answer in langsmith, for the run that wrote it, and take
   await new Promise<void>(resolve => store.listen(0, '127.0.0.1', resolve))
   const relaunch = async () => {
     await bot.stop()
-    const source = config('agent').replace('assistant: agent', `assistant: agent, feedback: { key: feedback-key, url: "http://127.0.0.1:${(store.address() as AddressInfo).port}" }`)
+    const source = config('agent').replace('assistant: agent', `assistant: agent, feedback: { key: feedback-key, project: ${project}, url: "http://127.0.0.1:${(store.address() as AddressInfo).port}" }`)
     bot = new DiscordBot((await readConfig(source, { TOKEN: 'x' }))[0]!, { rest: { api: discord.api } })
     await bot.start()
   }
   await relaunch()
+  return { calls, relaunch, close: () => { store.closeAllConnections(); store.close() } }
+}
+
+it('saves a thumb on an answer in langsmith, for the run that wrote it, and takes it back', async () => {
+  const { calls, relaunch, close } = await thumbs()
   const thread = await ask('hello there')
   const first = await find(thread, /you said: hello there/)
   discord.say(ben, thread, 'and me')
@@ -306,12 +346,12 @@ it('saves a thumb on an answer in langsmith, for the run that wrote it, and take
   const [found] = await fetch(`${url}/threads/search`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ metadata: { discord: `https://discord.com/channels/${guild}/${channel}/${thread}` } }) }).then(response => response.json()) as any[]
   const runs = (await fetch(`${url}/threads/${found.thread_id}/runs`).then(response => response.json()) as any[]).sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
   expect(runs).toHaveLength(2)
-  expect(good).toMatchObject({ method: 'POST', path: '/api/v1/feedback', body: { run_id: runs[0].run_id, key: 'thumbs', score: 1, feedback_source: { metadata: { kaskord: 'helper', from: 'ben' } } } })
+  expect(good).toMatchObject({ method: 'POST', path: '/api/v1/feedback', body: { run_id: runs[0].run_id, session_id: project, key: 'thumbs', score: 1, feedback_source: { metadata: { kaskord: 'helper', from: 'ben' } } } })
   discord.emote(mia, second, '👎')
   const bad = await until('the other thumb', () => calls[1])
   expect(bad.body).toMatchObject({ run_id: runs[1].run_id, score: 0 })
   discord.emote(ben, first, '👍🏽', true)
   expect(await until('it is gone', () => calls[2])).toMatchObject({ method: 'DELETE', path: `/api/v1/feedback/${good.body.id}` })
   expect(good.body.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/)
-  store.closeAllConnections(); store.close()
+  close()
 })

@@ -286,13 +286,18 @@ to the agent, everyone in discord is then one user, `kaskord:<bot name>`. manage
 
 react to an answer with 👍 or 👎, and it's saved in langsmith as feedback on the run that wrote it, under the key `thumbs`, with 1 or 0 and who it was. take the thumb away, and the feedback goes, too. the agent doesn't hear about any of it.
 
+it also works on [what your agent posts by itself](#what-your-agent-posts-by-itself). if that conversation is a copy, its thread has to say which run wrote the post.
+
 with an `api_key`, it just works. with a `secret`, or in another region, say where to save it:
 
 ```yaml
     feedback:
       key: ${LANGSMITH_API_KEY}
       url: https://eu.api.smith.langchain.com    # leave it out for the us
+      project: 00000000-0000-0000-0000-000000000000    # the id of the agent's tracing project
 ```
+
+langsmith's cloud takes feedback without `project` until february 15, 2027. after that, thumbs need it, with an `api_key` too.
 
 ### your own questions
 
@@ -323,6 +328,8 @@ to let people talk to the run that wrote the post, put the link to it on that ru
 ```
 
 make the text of the post the last thing the agent says there. without that link, the agent gets the text of the post and starts fresh.
+
+langsmith can delete a scheduled run's thread when the run ends. to keep the conversation, save a copy of its messages in a new thread. put the run's id on it as `run`, next to `discord`, so [thumbs](#thumbs) on the post reach the run that wrote it.
 
 work that starts in discord is marked the same way, so you can find it in langsmith: `kaskord`, `title` and `discord` (the link to the request) on the thread, and `discord_user` on each run.
 
