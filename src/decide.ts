@@ -57,6 +57,17 @@ export class Decider {
   }
   /** Nobody has to wait for this when it changes nothing. */
   get watching() { return this.config.threads.dry_run }
+  /** Which of the threads about a post a new reply to it belongs to, or none of them. */
+  async same(url: string, { bot, post, threads, new_message }: { bot: string; post: string; threads: Said[][]; new_message: Said }): Promise<number | undefined> {
+    const names = threads.map((_, index) => `thread_${index + 1}`)
+    const { choice, probabilities } = await this.choose('belongs', 'Everyone here replied to `post`. Where does `new_message` belong?', {
+      ...Object.fromEntries(names.map(name => [name, `Asks what \`${name}\` already asks, or adds something to it.`])),
+      separate: 'Asks for something else, even if it is about the same post.',
+    }, { post, ...Object.fromEntries(names.map((name, index) => [name, threads[index]])), new_message })
+    const at = (probabilities[choice] ?? 0) >= 0.7 ? names.indexOf(choice) : -1
+    console.log(`[${bot}] ${at < 0 ? 'separate thread' : 'same thread'} for ${url}: ${choice}, ${percent(probabilities[choice] ?? 0)}`)
+    return at < 0 ? undefined : at
+  }
   /** The bot that gets a message without a tag. Every bot in the channel asks, and they all hear the same. */
   pick(channel: string, url: string, read: () => Promise<{ channel: string; earlier: Said[]; message: Said }>): Promise<string | undefined> {
     const known = this.picks.get(url)

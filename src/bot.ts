@@ -3,7 +3,7 @@ import { download, isImage, Refusal, RequestError, said, sized, typeOf, type Ask
 import type { Bot, Place } from './config.ts'
 import type { Decider, Said } from './decide.ts'
 import { clip, fileName, fromDiscord, lasted, oneLine, pieces, toDiscord, wordless, type Format } from './format.ts'
-import { answerIn, askKey, askMessage, caughtUp, controls, elsewhere, fileKey, filesIn, formModal, hash, labelled, leftOut, noted, noteId, offered, pack, settled, textModal, thinkingId, thinkingNow, thoughtFor, trail, unpack, withoutPage, withPage, type Left, type Part } from './render.ts'
+import { answerIn, askKey, askMessage, caughtUp, controls, elsewhere, fileKey, filesIn, formModal, hash, labelled, leftOut, noted, noteId, offered, pack, pointed, pointing, settled, textModal, thinkingId, thinkingNow, thoughtFor, trail, unpack, withoutPage, withPage, type Left, type Part } from './render.ts'
 
 /** `gone`: it was open when kaskord stopped, and somebody answered it somewhere else since. */
 type Posted = { message: string; parts: Part[]; ask?: Ask; closed: boolean; gone?: boolean }
@@ -13,6 +13,8 @@ type Tracked = {
   id: string; requester: string; seen: Set<string>; status: Status; step?: string | undefined; lost: boolean
   /** The bot posted `key` itself, so its conversation is about that post. */
   own: boolean
+  /** The message that `key` replied to. */
+  about?: string | undefined
   asks: Map<string, Posted>; sent: number; spoke: boolean; linked: boolean; heard: number; reading?: Promise<void>; queue: DiscordMessage[]; timer?: NodeJS.Timeout
   /** The question that was just answered. The agent may still show it for a moment. */
   answered?: string | undefined
@@ -74,6 +76,8 @@ export class DiscordBot {
   private readonly turns = new Map<string, Promise<unknown>>()
   /** People who came in with a role, by id. It says what they are called, not that they are still allowed. */
   private readonly met = new Map<string, Person>()
+  /** Replies that went to a conversation in another thread: the message and the thread under it, which have the same id, and where they went. */
+  private readonly pointers = new Map<string, string>()
   /** What people wrote while it was off, by channel or thread. What they write there now waits behind it. */
   private readonly late = new Map<string, DiscordMessage[]>()
   /** The ids of those messages. */
@@ -235,7 +239,7 @@ export class DiscordBot {
       const took = index || !item.since ? undefined : Date.now() - item.since
       const to = item.waiting.at(-1)
       // Someone who asked somewhere else is not looking at the thread.
-      const away = index === fresh.length - 1 && item.own && !!to && to.channelId !== item.key
+      const away = index === fresh.length - 1 && this.afar(item).length > 0
       await this.think(item, news(message.thoughts).length > 1 ? thoughtFor(item.id, message, took) : undefined)
       delete item.block
       await this.say(item, withPage(message.text, this.page(item, now)), message.id, { silent: !final && !away, ping: away || (final && (asking || (ended && slow))), to })
@@ -249,7 +253,7 @@ export class DiscordBot {
     const title = failed ? `💭 stopped${item.since ? ` after ${lasted(Date.now() - item.since)}` : ''}` : `${thoughts.length ? '💭 thinking' : now.step}${item.since ? `, started <t:${Math.floor(item.since / 1000)}:R>` : ''}`
     const visible = failed ? thoughts.length : status === 'working' && item.thread && (thoughts.length || now.step)
     await this.think(item, visible ? thinkingNow(title, thoughts, this.format) : undefined)
-    if (failed) await this.say(item, withPage("i got stuck and couldn't finish this.", this.page(item, now)), `stuck:${now.messages.length}:${Math.floor(item.sent / 1000)}`, { silent: false, ping: true })
+    if (failed) await this.say(item, withPage("i got stuck and couldn't finish this.", this.page(item, now)), `stuck:${now.messages.length}:${Math.floor(item.sent / 1000)}`, { silent: false, ping: true, to: item.waiting.at(-1) })
     if (status !== 'working') delete item.block
     await this.show(item, now)
     for (const message of now.messages) this.hand(item, message, fresh.includes(message), now.page)
@@ -286,7 +290,7 @@ export class DiscordBot {
       const key = askKey(ask)
       const posted = item.asks.get(key)
       if (posted) { posted.ask = ask; continue }
-      const pings = [...new Set([item.requester, ...this.bot.people.filter(person => person.owner).map(person => person.id)])]
+      const pings = [...new Set([item.requester, ...this.afar(item), ...this.bot.people.filter(person => person.owner).map(person => person.id)])]
       item.asks.set(key, { ...await this.post(await this.open(item), askMessage(item.id, ask, pings, this.format, this.page(item, now)), `${item.id}:${key}`), ask, closed: false })
       item.linked = item.spoke = true
       await this.unmark(item)
@@ -313,19 +317,24 @@ export class DiscordBot {
     }
     return item.key
   }
+  /** Who waits for an answer, but wrote outside of the thread. A reply can't reach them there. */
+  private afar(item: Tracked) {
+    return [...new Set(item.waiting.filter(({ id, channelId }) => channelId !== item.key && (item.own || this.pointers.has(id) || this.pointers.has(channelId))).map(message => message.author.id))]
+  }
   private async say(item: Tracked, text: string, id: string, { silent, ping, to }: { silent: boolean; ping: boolean; to?: DiscordMessage | undefined }) {
     const parts = pieces(text)
     // Only messages in the same thread can be replied to.
     const reply = to?.channelId === item.key ? to : undefined
-    const who = item.own && to ? to.author.id : item.requester
+    const far = this.afar(item)
+    const who = far.length || reply ? far : [item.requester]
     for (const [index, part] of parts.entries()) {
-      const call = ping && !reply && index === parts.length - 1
+      const call = ping && who.length > 0 && index === parts.length - 1
       // Whoever is named has to notice.
       const named = this.everyone.map(person => person.id).filter(person => part.includes(`<@${person}>`))
       await this.post(await this.open(item), {
-        content: call ? `${part}\n<@${who}>` : part,
+        content: call ? `${part}\n${who.map(id => `<@${id}>`).join(' ')}` : part,
         ...(reply && !index ? { message_reference: { message_id: reply.id, fail_if_not_exists: false } } : {}),
-        allowed_mentions: { parse: [], users: [...new Set([...named, ...(call ? [who] : [])])], replied_user: ping },
+        allowed_mentions: { parse: [], users: [...new Set([...named, ...(call ? who : [])])], replied_user: ping },
         flags: MessageFlags.SuppressEmbeds | (silent && !named.length ? MessageFlags.SuppressNotifications : 0),
       }, `${item.id}:${id}:${index}`)
     }
@@ -448,13 +457,15 @@ export class DiscordBot {
   }
   /** Nothing is stored. The thread shows what was said, and the agent knows which conversation it belongs to. */
   private async recover(thread: ThreadChannel): Promise<Tracked | undefined> {
-    const known = this.tracked.get(thread.id)
-    if (known) return known
+    const known = this.tracked.get(this.pointers.get(thread.id) ?? thread.id)
+    if (known || this.pointers.has(thread.id)) return known
     const starter = await thread.fetchStarterMessage().catch(() => null)
     const own = this.mine(starter)
     if (thread.ownerId !== this.client.user!.id && !own) { this.missing.delete(thread.id); return undefined }
     const messages = (await thread.messages.fetch({ after: thread.id, limit: 20 })).concat(await thread.messages.fetch({ limit: 100 }))
     const mine = [...messages.values()].filter(message => message.author.id === this.client.user!.id).sort((a, b) => a.id < b.id ? -1 : 1)
+    const target = pointed(mine[0]?.content)
+    if (target) return this.followed(thread, starter, target)
     const built = mine.filter(message => message.components.length).map(message => {
       const parts = message.components.map(part => part.toJSON()) as unknown as Part[]
       return { message: message.id, made: message.createdTimestamp, parts, control: controls(parts)[0] }
@@ -469,7 +480,7 @@ export class DiscordBot {
     this.missing.delete(thread.id)
     if (!id || !now) return undefined
     const words = mine.filter(message => message.content)
-    const seen = caughtUp(now.messages, [...(own && !adopted ? [starter!] : []), ...words].map(message => message.content))
+    const seen = caughtUp(now.messages, [...(own && !adopted ? [starter!.content] : await this.inherited(starter, now.messages)), ...words.map(message => message.content)])
     const posted = filesIn(mine)
     // What the last answer in the thread still lacks, up to as many files as an answer gets.
     const files = now.messages.findLast(message => seen.has(message.id))?.files ?? []
@@ -482,7 +493,7 @@ export class DiscordBot {
     if (again) return again
     const item = this.follow({ id: thread.id, channelId: thread.parentId!, url }, thread.name, id, starter && !own ? this.meet(starter.author).id : this.owner.id, {
       // Nothing ended while nobody was looking, as far as pings are concerned.
-      thread, seen, own: own && !adopted, linked: (own && !adopted) || words.length > 0 || asks.length > 0, status: now.messages.some(message => !seen.has(message.id)) ? 'working' : now.status, sent: 0, since: block?.made,
+      thread, seen, own: own && !adopted, about: starter?.reference?.messageId, linked: (own && !adopted) || words.length > 0 || asks.length > 0, status: now.messages.some(message => !seen.has(message.id)) ? 'working' : now.status, sent: 0, since: block?.made,
       from: Date.now(), filed: posted.keys.size > 0,
       ...(block ? { block: { message: block.message, text: '' } } : {}),
       asks: new Map(asks.map(({ parts, message, control }) => { const key = String(parts[0]!.id); const ask = open.get(key); return [key, { message, parts, closed: control?.closed ?? false, ...(ask ? { ask } : {}) }] })),
@@ -493,6 +504,29 @@ export class DiscordBot {
     const shown = (Object.keys(reactions) as Status[]).find(status => starter?.reactions.cache.get(reactions[status])?.me)
     if (shown && shown !== item.status) await this.react(item, shown, item.status).catch(error => this.log('could not react', error))
     return item
+  }
+  /** A thread that only says where its conversation is. What people write in it goes there. */
+  private async followed(thread: ThreadChannel, starter: DiscordMessage | null, key: string): Promise<Tracked | undefined> {
+    const target = this.tracked.has(key) ? undefined : await this.client.channels.fetch(key).catch(() => null)
+    const item = this.tracked.get(key) ?? (target?.isThread() ? await this.recover(target as ThreadChannel) : undefined)
+    this.missing.delete(thread.id)
+    if (this.pointers.has(thread.id)) return item
+    this.pointers.set(thread.id, key)
+    // Whoever wrote it still waits, unless the answer came right before the restart.
+    if (item && starter?.reactions.cache.get(reactions.working)?.me) {
+      if (item.status === 'working') item.waiting.push(starter)
+      else await this.unmark(item, [starter])
+    }
+    return item
+  }
+  /** What a reply to one of the bot's posts found in its conversation: the post. Nobody has to read that again. */
+  private async inherited(message: DiscordMessage | null, messages: Message[]): Promise<string[]> {
+    const post = message?.reference?.messageId ? await message.fetchReference().catch(() => undefined) : undefined
+    return post && this.mine(post) && answerIn(messages, post.content) ? [post.content] : []
+  }
+  /** Whether everyone who replies to a post shares one conversation: it stands for work that is already going on, or its agent can't copy the one behind it. */
+  private async sharedBy(post: DiscordMessage) {
+    return this.tracked.get(post.id)?.own === false || /^\[.*\]\(https:\S+\)(?:\n-# asked by .+)?$/.test(post.content) || (!this.bot.agent.fork && !!await this.bot.agent.find(post.url))
   }
   /** The conversation behind something the bot posted itself. */
   private async behind(post: DiscordMessage): Promise<Tracked | undefined> {
@@ -523,15 +557,21 @@ export class DiscordBot {
     if (item) return item
     if (this.mine(message)) return this.behind(message)
     const id = await this.bot.agent.find(message.url)
+    const found = id && message.reference ? (await this.read(id)).messages : []
+    const inherited = found.length ? await this.inherited(message, found) : []
     if (this.tracked.has(message.id)) return this.tracked.get(message.id)
-    if (id) return this.follow(message, this.clean(message), id, this.meet(message.author).id, { sent: message.createdTimestamp, since: message.createdTimestamp })
+    const seen = inherited.length ? caughtUp(found, inherited) : new Set<string>()
+    for (const key of keysOf(found.filter(message => seen.has(message.id)))) seen.add(key)
+    if (id) return this.follow(message, this.clean(message), id, this.meet(message.author).id, { sent: message.createdTimestamp, since: message.createdTimestamp, about: message.reference?.messageId, seen })
     if (!this.marked.has(message.id)) return undefined
     const about = message.reference?.messageId
     const request = this.tracked.get(about ?? '')
     if (request && !request.thread) return request
     const posts = this.bot.channels.flatMap(({ id }) => [...(this.client.channels.cache.get(id) as TextChannel | undefined)?.messages.cache.values() ?? []]).filter(other => this.mine(other))
-    const post = posts.find(other => other.content.includes(`](${message.url})`)) ?? posts.find(other => other.id === about)
-    return post && this.behind(post)
+    const linked = posts.find(other => other.content.includes(`](${message.url})`))
+    if (linked) return this.behind(linked)
+    const post = posts.find(other => other.id === about)
+    return post && await this.sharedBy(post) ? this.behind(post) : undefined
   }
 
   // ---- what people say, passed on to the agent
@@ -648,7 +688,7 @@ export class DiscordBot {
     const post = place && !place.open_in ? await this.about(message, thread) : undefined
     const picked = !post && !thread && await this.picked(message, place)
     if (!post && !picked) return this.take(message, thread, place)
-    // One at a time, so two people who reply at once, or one who writes twice, end up in the same conversation.
+    // One at a time, so two people who reply at once, or one who writes twice, know about each other.
     const key = post?.id ?? `${message.channelId}:${message.author.id}`
     const turn = (this.turns.get(key) ?? Promise.resolve()).catch(() => undefined).then(() => this.take(message, thread, place, post, picked))
     this.turns.set(key, turn)
@@ -670,7 +710,7 @@ export class DiscordBot {
     const request = !thread && tagged ? this.tracked.get(message.reference?.messageId ?? '') ?? (picked ? this.fresh(message) : undefined) : undefined
     // Looking up what it is about can take a while, and another copy has to see the mark before that.
     if (post && this.clean(message) && await this.sender(message, place) && !await this.claim(message)) return
-    const item = thread || post ? await (thread ? this.recover(thread) : this.behind(post!)).catch(error => { this.log(`could not pick up ${thread?.name ?? 'a post'}`, error); return null }) : request?.thread ? undefined : request
+    const item = thread || post ? await (thread ? this.recover(thread) : this.joined(message, post!, place)).catch(error => { this.log(`could not pick up ${thread?.name ?? 'a post'}`, error); return null }) : request?.thread ? undefined : request
     if (item === undefined && (!tagged || !place)) return
     const person = await this.sender(message, place)
     if (!person) { if (tagged) await message.reply(this.stranger); return }
@@ -680,7 +720,7 @@ export class DiscordBot {
       return
     }
     if (!item && thread && !post && !place!.inside_threads) { await message.reply('tag me in the channel, and i\'ll open a new thread.'); return }
-    if (!item) { await this.begin(message, person, { place: place!, post, thread: post ? undefined : thread, picked }); return }
+    if (!item) { await this.begin(message, person, { place: place!, post, thread, picked }); return }
     if (!this.clean(message) && !message.attachments.size) return
     const decide = place?.decide && !tagged && message.mentions.repliedUser?.id !== me ? this.bot.decide : undefined
     if (thread && decide) {
@@ -689,12 +729,56 @@ export class DiscordBot {
       if (this.elsewhere(message)) return
     }
     const claimed = this.claim(message)
+    const stop = stops.test(this.clean(message))
     // A "stop" doesn't wait for anything.
-    if ((this.past.has(message.id) || !stops.test(this.clean(message))) && !await claimed) return
+    if ((this.past.has(message.id) || !stop) && !await claimed) return
+    if (!stop && (this.pointers.has(message.id) || this.pointers.has(message.channelId))) await this.relay(item, message)
     item.queue.push(message)
     clearTimeout(item.timer)
     item.timer = setTimeout(() => void this.flush(item), this.bot.agent.settle)
     return item
+  }
+  /** The conversation that a reply to one of the bot's posts belongs to. Without one, it starts its own. */
+  private async joined(message: DiscordMessage<true>, post: DiscordMessage, place?: Place): Promise<Tracked | undefined> {
+    if (await this.sharedBy(post)) return this.behind(post)
+    const text = this.clean(message)
+    if (!text || !await this.sender(message, place)) return undefined
+    // After a restart, the others may not be known yet.
+    for (const thread of [...this.missing.values()]) {
+      if (thread.id < post.id) continue
+      if (thread.id === post.id || (await thread.fetchStarterMessage().catch(() => null))?.reference?.messageId === post.id) await this.recover(thread)
+    }
+    const items = [...this.tracked.values()].filter(item => item.about === post.id || item.key === post.id).sort((a, b) => a.key < b.key ? -1 : 1)
+    if (stops.test(text)) return items.findLast(item => item.status === 'working') ?? items.at(-1)
+    // A conversation that waits for an answer can't take anything else.
+    const open = items.filter(item => item.status !== 'waiting').slice(-5)
+    if (!open.length || !place?.decide || !this.bot.decide) return undefined
+    try {
+      const at = await this.bot.decide.same(message.url, { bot: this.bot.name, post: clip(withoutPage(this.clean(post)), 1000), threads: await Promise.all(open.map(item => this.talk(item))), new_message: this.words(message, 2000) })
+      const item = open[at ?? -1]
+      if (!item) return undefined
+      this.pointers.set(message.id, await this.open(item))
+      return item
+    } catch (error) { this.log(`could not tell what ${message.url} belongs to`, error); return undefined }
+  }
+  /** How a conversation started, and the last things said in it. */
+  private async talk(item: Tracked): Promise<Said[]> {
+    const channel = await this.client.channels.fetch(item.channel) as TextChannel
+    const first = item.own ? undefined : await channel.messages.fetch(item.key).catch(() => undefined)
+    const later = item.thread ? [...(await item.thread.messages.fetch({ limit: 8 })).values()].reverse() : []
+    return [...(first ? [first] : []), ...later].filter(message => message.content).map(message => this.words(message, 500))
+  }
+  /** Shows a message from somewhere else in the thread where its answer will be. The first time, a thread under it says where that is. */
+  private async relay(item: Tracked, message: DiscordMessage<true>) {
+    const first = !message.channel.isThread()
+    const text = clip(this.clean(message), 1500) || '(a file)'
+    const quiet = { flags: MessageFlags.SuppressEmbeds | MessageFlags.SuppressNotifications, allowed_mentions: { parse: [] } }
+    try {
+      await this.post(item.key, { content: `[${this.called(message.author)}](${message.url}) ${first ? 'also asked' : 'added'}:\n${text.replace(/^/gm, '> ')}`, ...quiet }, `relay:${message.id}`)
+      if (!first) return
+      await (message.channel as TextChannel).threads.create({ name: clip(oneLine(text), 100), startMessage: message.id, autoArchiveDuration: 10_080 })
+      await this.post(message.id, { content: pointing(`https://discord.com/channels/${message.guildId}/${item.key}`), ...quiet }, `pointer:${message.id}`)
+    } catch (error) { this.log('could not show where a reply went', error) }
   }
 
   private questions(item: Tracked) { return [...item.asks.values()].filter(posted => !posted.closed).flatMap(posted => posted.ask?.questions ?? []) }
@@ -767,24 +851,41 @@ export class DiscordBot {
     return message.fetchReference().catch(() => undefined)
   }
 
+  /** The conversation that wrote a post, up to the post. */
+  private async source(post: DiscordMessage) {
+    const id = this.bot.agent.fork && await this.bot.agent.find(post.url)
+    const messages = id ? (await this.read(id)).messages : []
+    const last = answerIn(messages, post.content)
+    if (!id || !last) return undefined
+    const before = messages.slice(0, messages.indexOf(last) + 1)
+    return { id, message: last.id, seen: new Set([...before.map(message => message.id), ...keysOf(before)]) }
+  }
   /**
-   * With `post`, the conversation is about something the bot posted, and everyone who replies to it joins in.
-   * Threads can't hold threads, so from inside one, or from a channel with `open_in`, the bot starts its own and leaves a link.
+   * With `post`, it's about something the bot posted. A thread that someone opened under it stays the place for that.
+   * Threads can't hold threads, so from inside any other one, or from a channel with `open_in`, the bot starts its own and leaves a link.
    */
   private async begin(message: DiscordMessage<true>, person: Person, { place, post, thread, picked }: { place: Place; post?: DiscordMessage | undefined; thread?: ThreadChannel | undefined; picked: boolean }) {
     const text = this.clean(message)
-    if (!text) { await message.reply('tell me what you need, in the same message.'); return }
+    if (!text && !(post && message.attachments.size)) { await message.reply('tell me what you need, in the same message.'); return }
+    const under = thread && post
     this.starting++
     try {
       if (!await this.claim(message)) return
-      const { images, files, left } = await this.attached([message])
-      const background = await this.background(message, place, post, thread)
-      const moved = thread || place.open_in ? await this.move(message, person, text, place) : undefined
-      const start = post ?? moved
+      const source = post && !under ? await this.source(post).catch(error => { this.log('could not look up a post', error); return null }) : undefined
+      if (source === null) {
+        await message.reply(offline)
+        await this.client.rest.delete(this.mark(message.channelId, message.id, reactions.working)).catch(() => undefined)
+        return
+      }
+      const { images, files, left } = await this.attached([message], source?.id)
+      const background = source ? '' : await this.background(message, place, post, under ? undefined : thread)
+      const moved = !under && (thread || place.open_in) ? await this.move(message, person, text, place) : undefined
+      const start = under ?? moved
       // Marked as well, so it is found again when kaskord stops before the answer is there.
       await start?.react(reactions.working).catch(() => undefined)
-      const id = await this.bot.agent.start({ from: person, text: `${text}${without(left)}${picked ? '\n\n(nobody tagged you. you got this because it looks like something for you.)' : ''}${background}`, images, files, url: (start ?? message).url })
-      this.follow(start ?? message, post ? this.clean(post) : text, id, person.id, { notes: leftOut('i left out', left), ...(start ? { own: true, waiting: [message] } : {}) })
+      const request = { from: person, text: `${text}${without(left)}${picked ? '\n\n(nobody tagged you. you got this because it looks like something for you.)' : ''}${background}`, images, files, url: (start ?? message).url }
+      const id = source ? await this.bot.agent.fork!(source.id, source.message, request) : await this.bot.agent.start(request)
+      this.follow(start ?? message, under ? this.clean(under) : text || this.clean(post!), id, person.id, { notes: leftOut('i left out', left), about: post?.id, ...(source ? { seen: source.seen } : {}), ...(start ? { own: true, waiting: [message] } : {}) })
       if (moved) await message.reply(`i'm on it: ${moved.url}`)
     } catch (error) {
       this.log('could not start', error)
@@ -824,7 +925,8 @@ export class DiscordBot {
   }
   /** A reply points at something, and the agent has to see what. */
   private async quote(item: Tracked, message: DiscordMessage) {
-    const replied = message.reference?.messageId && message.reference.messageId !== item.key ? await message.fetchReference().catch(() => undefined) : undefined
+    const about = message.reference?.messageId
+    const replied = about && about !== item.key && about !== item.about ? await message.fetchReference().catch(() => undefined) : undefined
     const text = replied && withoutPage(this.clean(replied))
     return text ? `> ${this.name(replied)}: ${clip(oneLine(text), 300)}\n\n` : ''
   }

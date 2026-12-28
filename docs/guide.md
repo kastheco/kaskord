@@ -165,6 +165,8 @@ bots:
 
 a tag, a reply to the bot, anything attached, "stop" and the exact text of an option always go through. so does everything when the model is down. what it left out comes along as background with the next message that does go through. an answer to an open question goes alone.
 
+it also sorts [replies to the same post](#what-your-agent-posts-by-itself). about the same thing, they end up in one conversation.
+
 ### without a tag
 
 the same model can hand out what's written in a channel. say what each bot takes there:
@@ -382,7 +384,9 @@ when that run pauses, it gets a discord thread in the bot's first channel, and t
 
 ### what your agent posts by itself
 
-an agent can also post in the channel with the bot's own token, without going through kaskord. a reply to such a post, or anything written in a thread under it, is a conversation about that post, and nobody has to tag the bot for it. there's one conversation per post, however many people join in.
+an agent can also post in the channel with the bot's own token, without going through kaskord. a reply to such a post opens a thread under that reply, and the agent knows which post it's about. anything written in a thread under the post itself counts too. nobody has to tag the bot for either.
+
+every reply gets a conversation of its own. in a channel with [`decide`](#when-people-talk-to-each-other), a later reply about the same thing goes to the thread that's already there. the bot shows it in that thread, answers there and pings whoever wrote it, and a thread under the later reply has the link. when the model isn't sure or is down, the reply stays on its own.
 
 to let people talk to the run that wrote the post, put the link to it on that run's thread:
 
@@ -390,7 +394,7 @@ to let people talk to the run that wrote the post, put the link to it on that ru
 { "kaskord": "helper", "discord": "https://discord.com/channels/<server>/<channel>/<message>" }
 ```
 
-make the text of the post the last thing the agent says there. without that link, the agent gets the text of the post and starts fresh.
+make the text of the post the last thing the agent says there. each reply goes on from a copy of that conversation, up to the post. without that link, the agent gets the text of the post and starts fresh. claude can't copy a conversation, so there, everyone who replies to the post shares one thread under it.
 
 langsmith can delete a scheduled run's thread when the run ends. to keep the conversation, save a copy of its messages in a new thread. put the run's id on it as `run`, next to `discord`, so [thumbs](#thumbs) on the post reach the run that wrote it.
 
@@ -473,6 +477,7 @@ export default (settings, bot) => ({
   async read(id) {},                  // everything there is to show
   async find(url) {},                 // after a restart: the id for a discord message
   async waiting() {},                 // ids of work that needs a person
+  async fork(id, message, incoming) {}, // optional: start from a copy, up to one message
 })
 ```
 

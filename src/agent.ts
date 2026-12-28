@@ -8,6 +8,8 @@ export interface Agent {
   readonly settle: number
   /** Starts a conversation and returns its id. The id has to fit in 40 characters. */
   start(message: Incoming): Promise<string>
+  /** Starts a conversation that goes on from one message of another, and leaves that one alone. Without this, people who reply to a post share the conversation behind it. */
+  fork?(id: string, message: string, incoming: Incoming): Promise<string>
   send(id: string, message: Incoming): Promise<void>
   answer(id: string, ask: Ask, answer: Answer): Promise<void>
   stop(id: string, from: Person): Promise<void>

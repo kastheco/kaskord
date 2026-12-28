@@ -286,31 +286,44 @@ describe('something the bot posted by itself', () => {
   }
   const history = async (id: string) => (await fetch(`${url}/threads/${id}`).then(response => response.json() as Promise<any>)).values.messages.map((message: any) => String(message.content).split('\n')[0])
 
-  it('goes on in the conversation that wrote it, in one thread under the post', async () => {
+  it('goes on from a copy of the conversation that wrote it, in a thread under the reply', async () => {
     const { post, id } = await recorded('tonight sales went up')
+    discord.say(mia, discord.branch(mia, post), 'and yesterday?')
+    await find(post.id, /you said: and yesterday\?/)
     const reply = discord.answer(ben, post, 'why is that?')
-    const answer = await find(post.id, /you said: why is that\?/)
-    // The words are not repeated, and the one who asked in the channel hears about it.
-    expect(discord.said(post.id)).toHaveLength(1)
-    expect(discord.text(answer)).toContain(`<@${ben.id}>`)
-    await until('the eyes are gone', () => discord.marks(reply.id) === '')
-    discord.say(mia, post.id, 'and tomorrow?')
-    await find(post.id, /you said: and tomorrow\?/)
-    discord.answer(mia, post, 'one more thing')
-    await find(post.id, /you said: one more thing/)
-    expect(discord.threads.filter(thread => thread.name !== 'nightly check')).toHaveLength(1)
-    expect(await history(id)).toEqual(['the nightly run', 'tonight sales went up', 'why is that?', 'you said: why is that?', 'and tomorrow?', 'you said: and tomorrow?', 'one more thing', 'you said: one more thing'])
+    const other = discord.answer(mia, post, 'fix the texts')
+    await find(reply.id, /you said: why is that\?/)
+    await find(other.id, /you said: fix the texts/)
+    // The words are not repeated, and nobody hears about the other conversations.
+    for (const { id } of [reply, other]) expect(discord.said(id)).toHaveLength(1)
+    await until('a check mark', () => discord.marks(reply.id) === '✅')
+    discord.say(mia, reply.id, 'and tomorrow?')
+    await find(reply.id, /you said: and tomorrow\?/)
+    const [copy] = await call('/threads/search', { metadata: { kaskord: 'helper', discord: link(reply) } })
+    expect(copy.metadata).toMatchObject({ title: 'why is that?', graph_id: 'agent' })
+    expect(await history(copy.thread_id)).toEqual(['the nightly run', 'tonight sales went up', 'why is that?', 'you said: why is that?', 'and tomorrow?', 'you said: and tomorrow?'])
+    expect(await history(id)).toEqual(['the nightly run', 'tonight sales went up', 'and yesterday?', 'you said: and yesterday?'])
   })
 
   it('goes on after a restart without repeating anything', async () => {
     const { post, id } = await recorded('tonight sales went up')
-    discord.answer(ben, post, 'why is that?')
-    await find(post.id, /you said: why is that\?/)
+    const reply = discord.answer(ben, post, 'why is that?')
+    await find(reply.id, /you said: why is that\?/)
+    // This one only has a question so far, and nothing in its thread shows what it goes on from.
+    const asking = discord.answer(ben, post, 'pick a colour')
+    await find(asking.id, /which colour/)
+    // And this one has no thread yet.
+    const slow = discord.answer(ben, post, 'slowly now')
+    await until('the run', async () => (await call('/threads/search', { metadata: { discord: link(slow) }, status: 'busy' })).length)
     await bot.stop(); await launch()
-    discord.answer(ben, post, 'still there?')
-    await find(post.id, /you said: still there\?/)
-    expect(discord.said(post.id)).toHaveLength(2)
-    expect(await history(id)).toHaveLength(6)
+    discord.say(ben, reply.id, 'still there?')
+    await find(reply.id, /you said: still there\?/)
+    discord.say(ben, asking.id, 'red')
+    await find(asking.id, /got "red"/)
+    for (const { id } of [reply, asking, slow]) expect(discord.said(id).filter(text => text.includes('tonight sales'))).toEqual([])
+    expect(discord.said(reply.id)).toHaveLength(2)
+    expect(discord.threads.some(thread => thread.id === slow.id)).toBe(false)
+    expect(await history(id)).toHaveLength(2)
   })
 
   it('answers in a thread that a person opened under it, without a tag', async () => {
@@ -325,17 +338,13 @@ describe('something the bot posted by itself', () => {
     expect(discord.said(other.id)).toHaveLength(0)
   })
 
-  it('shows the agent the whole post when no conversation was saved, and keeps one conversation per post', async () => {
+  it('shows the agent the whole post when no conversation was saved', async () => {
     const words = `sales went up. ${'a long story. '.repeat(100)}the end`
     const post = discord.own(words)
-    discord.answer(ben, post, 'why?')
-    discord.answer(mia, post, 'and where?')
-    const answer = await find(post.id, /you said: why\?/)
-    expect(discord.said(post.id).join('\n')).toContain('this is about what you posted in the channel:')
-    expect(discord.said(post.id).join('\n')).toContain('the end')
-    expect(answer.channel_id).toBe(post.id)
-    await find(post.id, /you said: and where\?/)
-    expect(await call('/threads/search', { metadata: { discord: link(post) } })).toHaveLength(1)
+    const reply = discord.answer(ben, post, 'why?')
+    await find(reply.id, /you said: why\?/)
+    expect(discord.said(reply.id).join('\n')).toContain('this is about what you posted in the channel:')
+    expect(discord.said(reply.id).join('\n')).toContain('the end')
   })
 
   it('takes a thumb for the run that wrote it, before and after someone replies', async () => {
@@ -355,17 +364,19 @@ describe('something the bot posted by itself', () => {
     // A thumb is not a conversation.
     expect(discord.threads.filter(thread => [post.id, long.id].includes(thread.id))).toHaveLength(0)
 
-    for (const other of [post, unknown]) discord.answer(ben, other, 'why is that?')
-    const answer = await find(post.id, /you said: why is that\?/)
-    await find(unknown.id, /you said: why is that\?/)
+    const reply = discord.answer(ben, post, 'why is that?')
+    const asked = discord.answer(ben, unknown, 'why is that?')
+    const answer = await find(reply.id, /you said: why is that\?/)
+    await find(asked.id, /you said: why is that\?/)
     // The run that answered has the post in its state, but didn't write it.
     discord.emote(mia, unknown, '👎')
     await until('the refusal', () => vi.mocked(console.error).mock.calls.some(([line]) => String(line).includes('nothing says which run wrote')))
     discord.emote(mia, post, '👎')
     expect((await until('the later thumb', () => calls[2])).body).toMatchObject({ run_id: run, score: 0, feedback_source: { metadata: { from: 'mia' } } })
     discord.emote(mia, answer, '👍')
-    const [replied] = await fetch(`${url}/threads/${id}/runs`).then(response => response.json()) as any[]
-    expect((await until('the thumb on the reply', () => calls[3])).body).toMatchObject({ run_id: replied.run_id, score: 1 })
+    const [copy] = await call('/threads/search', { metadata: { discord: link(reply) } })
+    const [replied] = await fetch(`${url}/threads/${copy.thread_id}/runs`).then(response => response.json()) as { run_id: string }[]
+    expect((await until('the thumb on the reply', () => calls[3])).body).toMatchObject({ run_id: replied!.run_id, score: 1 })
     discord.emote(ben, post, '👍', true)
     expect(await until('it is gone', () => calls[4])).toMatchObject({ method: 'DELETE', path: `/api/v1/feedback/${good.body.id}` })
     close()

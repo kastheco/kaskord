@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Refusal, type Agent, type Answer, type Ask, type Conversation, type Incoming } from '../src/agent.ts'
 import { DiscordBot } from '../src/bot.ts'
 import { readConfig, type Bot } from '../src/config.ts'
-import { channel, FakeDiscord, guild, helpers, me, me2, until } from './discord.ts'
+import { attach, channel, FakeDiscord, guild, helpers, me, me2, png, until } from './discord.ts'
 
 const user = (id: string, username: string, bot = false) => ({ id, username, global_name: username, discriminator: '0', avatar: null, bot })
 const mia = user('200000000000000001', 'mia'), ben = user('200000000000000002', 'ben'), zoe = user('200000000000000003', 'zoe'), eve = user('200000000000000004', 'eve')
@@ -155,9 +155,9 @@ it('goes on with a reply to something the bot posted by itself, also when that w
   const post = discord.own('sales went up')
   const reply = discord.answer(ben, post, 'why?')
   await launch()
-  await find(post.id, 'answer to why?')
+  await find(reply.id, 'answer to why?')
   await find(lost.id, 'answer to before the post')
-  await until('the eyes are gone', () => discord.marks(reply.id) === '')
+  await until('the check mark', () => discord.marks(reply.id) === '✅')
   expect(agent.heard.sort()).toEqual(['ben: before the post', 'ben: why?'])
 })
 
@@ -617,6 +617,126 @@ it('asks the model about all late messages at once, so a new tag does not wait f
   tag(mia, 'fix the lamp')
   await hears(1)
   expect(Date.now() - began).toBeLessThan(4_000)
+})
+
+describe('replies to the same post', () => {
+  let asked: Any[]
+  const rules = ', decide: true'
+  /** Anything about sales is about the same thing. */
+  const decide = { watching: false, idle: async () => false, same: async (_: string, state: Any) => {
+    asked.push(state)
+    if (/broken/.test(state.new_message.text)) throw new Error('down')
+    const at = state.threads.findIndex((said: Any[]) => /sales/.test(said[0]!.text))
+    return /sales/.test(state.new_message.text) && at >= 0 ? at : undefined
+  } } as unknown as NonNullable<Bot['decide']>
+  beforeEach(() => { asked = [] })
+
+  it('answers in the first thread, and tells whoever replied later where that is', async () => {
+    await launch(rules, { decide })
+    const post = discord.own('a good day')
+    const first = discord.answer(ben, post, 'why are sales up?')
+    await find(first.id, 'answer to why are sales up')
+    expect(asked).toHaveLength(0)
+    const second = discord.answer(mia, post, 'sales are up, how come?\nsince when?')
+    const answer = await find(first.id, /^answer to sales are up/)
+    expect(asked).toEqual([{ bot: 'builder', post: 'a good day', threads: [[{ from: 'ben', text: 'why are sales up?' }, { from: 'builder (bot)', text: 'answer to why are sales up?' }]], new_message: { from: 'mia', text: 'sales are up, how come?\nsince when?' } }])
+    expect(discord.text(answer)).toMatch(new RegExp(`\n<@${mia.id}>$`))
+    expect(answer.allowed_mentions.users).toEqual([mia.id])
+    expect(discord.said(first.id)[1]).toBe(`[mia](https://discord.com/channels/${guild}/${channel}/${second.id}) also asked:\n> sales are up, how come?\n> since when?`)
+    expect(discord.said(second.id)).toEqual([expect.stringContaining(`https://discord.com/channels/${guild}/${first.id}\n`)])
+    await until('the eyes are gone', () => discord.marks(second.id) === '')
+    expect(discord.threads.map(thread => thread.id).sort()).toEqual([first.id, second.id])
+    expect(agent.jobs.size).toBe(1)
+
+    // What someone writes under the link goes there as well.
+    discord.say(mia, second.id, 'and tomorrow?')
+    expect(discord.text(await find(first.id, 'answer to and tomorrow'))).toContain(`<@${mia.id}>`)
+    expect(discord.said(first.id).filter(text => /added:\n> and tomorrow\?/.test(text))).toHaveLength(1)
+    expect(discord.said(second.id)).toHaveLength(1)
+    await until('the eyes are gone', () => discord.in(second.id).every(message => discord.marks(message.id) === ''))
+    discord.say(ben, first.id, 'thanks, and yesterday?')
+    expect(discord.text(await find(first.id, 'answer to thanks'))).not.toContain('<@')
+  })
+
+  it('keeps something else apart, and whatever it is when the model is down', async () => {
+    await launch(rules, { decide })
+    const post = discord.own('a good day')
+    const first = discord.answer(ben, post, 'why are sales up')
+    const others = [discord.answer(mia, post, 'fix the texts'), discord.answer(ben, post, 'sales page is broken')]
+    for (const reply of [first, ...others]) await find(reply.id, `answer to ${reply.content}`)
+    expect([agent.jobs.size, asked.length]).toEqual([3, 2])
+    expect(discord.in(post.id)).toEqual([])
+  })
+
+  it('never shows the model a channel without decide', async () => {
+    await launch('', { decide })
+    const post = discord.own('a good day')
+    const replies = [ben, mia].map(from => discord.answer(from, post, 'why are sales up?'))
+    for (const reply of replies) await find(reply.id, 'answer to why')
+    expect([agent.jobs.size, asked.length]).toEqual([2, 0])
+  })
+
+  it('puts two at once together before there is an answer, and calls whoever asked when it gets stuck', async () => {
+    await launch(rules, { decide })
+    const post = discord.own('a good day')
+    const first = discord.answer(ben, post, 'why are sales up? long'), second = discord.answer(mia, post, 'long look at sales')
+    await hears(2)
+    expect(agent.jobs.size).toBe(1)
+    await find(second.id, first.id)
+    agent.jobs.get('job-0')!.status = 'stuck'
+    expect(discord.text(await find(first.id, 'i got stuck'))).toContain(`<@${mia.id}>`)
+    // It isn't the owner who has to know, but whoever asked.
+    const other = discord.answer(ben, post, 'long texts')
+    await hears(3)
+    agent.jobs.get('job-1')!.status = 'stuck'
+    expect(discord.text(await find(other.id, 'i got stuck'))).toMatch(new RegExp(`\n<@${ben.id}>$`))
+  })
+
+  it('still knows who waits where after a restart', async () => {
+    const bot = await launch(rules, { decide })
+    const post = discord.own('a good day')
+    const first = discord.answer(ben, post, 'why are sales up? long'), second = discord.answer(mia, post, 'long look at sales')
+    await hears(2)
+    await find(second.id, first.id)
+    await bot.stop()
+    discord.say(mia, second.id, 'also last week')
+    const third = discord.answer(ben, post, 'sales on friday, too')
+    agent.say('job-0', 'it was the weather.')
+    agent.jobs.get('job-0')!.status = 'done'
+    await launch(rules, { decide })
+    expect(discord.text(await find(first.id, 'it was the weather'))).toContain(`<@${mia.id}>`)
+    await find(first.id, 'answer to also last week')
+    await find(third.id, first.id)
+    await find(first.id, 'answer to sales on friday')
+    await until('the eyes are gone', () => [second, third].every(message => discord.marks(message.id) === ''))
+    expect(agent.jobs.size).toBe(1)
+    expect(discord.said(first.id).filter(text => /weather/.test(text))).toHaveLength(1)
+    expect(discord.said(second.id)).toHaveLength(1)
+  }, 30_000)
+
+  it('leaves an open question alone, and stops what is going on', async () => {
+    await launch(rules, { decide })
+    const post = discord.own('a good day')
+    const first = discord.answer(ben, post, 'why are sales up? long')
+    await hears(1)
+    agent.ask('job-0', 'which shop?', 'north', 'south')
+    await find(first.id, 'which shop')
+    await until('the question mark', () => discord.marks(first.id) === '❓')
+    discord.answer(mia, post, 'long look at sales')
+    await hears(2)
+    expect([agent.jobs.size, agent.jobs.get('job-0')!.asks.length]).toEqual([2, 1])
+    discord.answer(mia, post, 'stop')
+    await until('the stop', () => agent.heard.includes('stop'))
+    expect([agent.jobs.size, agent.jobs.get('job-1')!.status]).toEqual([2, 'done'])
+  })
+
+  it('takes a file without words', async () => {
+    await launch(rules, { decide })
+    const post = discord.own('a good day')
+    const reply = discord.say(ben, channel, '', { message_reference: { message_id: post.id, channel_id: channel, guild_id: guild }, referenced_message: post, attachments: [attach('a.png', png, 'image/png')] })
+    await find(reply.id, 'answer to')
+    expect(discord.threads[0]!.name).toBe('a good day')
+  })
 })
 
 it('leaves no mark on a reply to its post that says nothing', async () => {

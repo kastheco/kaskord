@@ -224,6 +224,16 @@ export class LangsmithAgent implements Agent {
     await this.run(thread.thread_id, message)
     return thread.thread_id
   }
+  /** LangGraph only copies whole threads, and this one may have gone on since. */
+  async fork(id: string, message: string, incoming: Incoming) {
+    const { metadata, values } = await this.thread(id)
+    const messages = z.array(messageSchema.loose()).parse(values?.messages)
+    const at = messages.findIndex((found, index) => (found.id ?? `message-${index}`) === message)
+    const { thread_id } = threadSchema.pick({ thread_id: true }).parse(await this.call('/threads', { metadata: { kaskord: this.name, title: heading(incoming), discord: incoming.url, graph_id: metadata?.graph_id ?? this.config.assistant } }))
+    await this.call(`/threads/${thread_id}/state`, { values: { messages: messages.slice(0, at + 1) } })
+    await this.run(thread_id, incoming)
+    return thread_id
+  }
   async send(id: string, message: Incoming) {
     // A new message would throw away the question the agent is paused on.
     if (pending(await this.thread(id)).length) throw new Refusal('i need an answer to the question above first.')

@@ -35,7 +35,10 @@ export function layout(questions: Question[]): Layout {
 }
 /** A small line under the first thing an agent says, for whoever wants to see the work itself. */
 export const withPage = (text: string, page?: Link) => page ? `${text}\n-# [${page.label}](${page.url})` : text
-export const withoutPage = (text: string) => text.replace(/\n-# \[[^\]\n]*\]\(\S+\)(?=(?:\n<@\d+>)?$)/, '')
+export const withoutPage = (text: string) => text.replace(/\n-# \[[^\]\n]*\]\(\S+\)(?=(?:\n<@\d+>(?: <@\d+>)*)?$)/, '')
+/** What a thread says when its message went to a conversation in another one, and where that is. After a restart, nothing else shows it. */
+export const pointing = (url: string) => `this is already being talked about here: ${url}\ni passed your reply on, and the answer comes there.`
+export const pointed = (text = '') => text.match(/^this is already being talked about here: https:\/\/discord\.com\/channels\/\d+\/(\d+)\n/)?.[1]
 /** The recommended option goes first. */
 const ordered = (question: Question) => question.options.map((text, index) => ({ text, index, recommended: index === question.recommended })).sort((a, b) => Number(b.recommended) - Number(a.recommended))
 const choices = (question: Question) => ordered(question).map(option => ({ label: clip(option.text, 100), value: String(option.index), ...(option.recommended ? { default: true } : {}) }))
