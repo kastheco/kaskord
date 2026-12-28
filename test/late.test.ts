@@ -732,7 +732,7 @@ describe('replies to the same post', () => {
 
   it('takes a file without words', async () => {
     await launch(rules, { decide })
-    const post = discord.own('a good day')
+    const post = discord.own('**[a good day](<https://x.example/1>)**\nsales went up.')
     const reply = discord.say(ben, channel, '', { message_reference: { message_id: post.id, channel_id: channel, guild_id: guild }, referenced_message: post, attachments: [attach('a.png', png, 'image/png')] })
     await find(reply.id, 'answer to')
     expect(discord.threads[0]!.name).toBe('a good day')

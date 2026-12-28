@@ -2,7 +2,7 @@ import { deflateSync } from 'node:zlib'
 import { expect, it } from 'vitest'
 import { flaw, inlined, signed, textOf, turns, type Event, type Made } from '../src/agent.ts'
 import { readConfig } from '../src/config.ts'
-import { fileName, fromDiscord, pieces, toDiscord, wordless } from '../src/format.ts'
+import { fileName, fromDiscord, pieces, threadName, toDiscord, wordless } from '../src/format.ts'
 import { askMessage, caughtUp, layout } from '../src/render.ts'
 import { pdf } from './discord.ts'
 
@@ -15,6 +15,19 @@ it('cuts long messages without breaking code blocks or losing words', () => {
   expect(pieces('👀'.repeat(1500)).join('')).toBe('👀'.repeat(1500))
   expect(pieces('  ')).toEqual([])
 })
+
+it.each([
+  ["**this week's menu**\n**[Tomato soup](<https://x.example/3>)**\nwith bread.", "this week's menu"],
+  ['**[Orders arrived late on thursday](<https://x.example/a_(b)>)**\nmore', 'Orders arrived late on thursday'],
+  ['**[Orders arrived](<https://x.exam', 'Orders arrived'],
+  ['**[Orders arrived la', 'Orders arrived la'],
+  ['\n## 1. `fix` the *big* __link__', 'fix the big link'],
+  ['```ts\nconst snake_case_name = 2 * 3 * 4\n```', 'const snake_case_name = 2 * 3 * 4'],
+  ['[APP-1] fix __init__.py', '[APP-1] fix init.py'],
+  ['👍', '👍'],
+  ['every order from the second store arrived late this week, and nobody noticed', 'every order from the second store arrived late…'],
+  ['a'.repeat(60), `${'a'.repeat(49)}…`],
+])('names a thread in a few plain words: %j', (text, name) => { expect(threadName(text)).toBe(name) })
 
 it('hides keys an agent repeats by accident', () => {
   expect(pieces(`token ghp_${'a'.repeat(36)} and lsv2_pt_${'b'.repeat(32)}, header Bearer ${'c'.repeat(30)}. sk-learn is fine`).join('')).toBe('token [hidden] and [hidden], header Bearer [hidden] sk-learn is fine')

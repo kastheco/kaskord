@@ -2,7 +2,7 @@ import { ActivityType, ApplicationCommandType, Client, DiscordAPIError, Events, 
 import { download, isImage, Refusal, RequestError, said, sized, typeOf, type Ask, type Attachment, type Conversation, type Incoming, type Link, type Made, type Message, type Person, type Question, type Reply, type Status, type Thought } from './agent.ts'
 import type { Bot, Place } from './config.ts'
 import type { Decider, Said } from './decide.ts'
-import { clip, fileName, fromDiscord, lasted, oneLine, pieces, toDiscord, wordless, type Format } from './format.ts'
+import { clip, fileName, fromDiscord, lasted, oneLine, pieces, threadName, toDiscord, wordless, type Format } from './format.ts'
 import { answerIn, askKey, askMessage, caughtUp, controls, elsewhere, fileKey, filesIn, formModal, hash, labelled, leftOut, noted, noteId, offered, pack, pointed, pointing, settled, textModal, thinkingId, thinkingNow, thoughtFor, trail, unpack, withoutPage, withPage, type Left, type Part } from './render.ts'
 
 /** `gone`: it was open when kaskord stopped, and somebody answered it somewhere else since. */
@@ -438,7 +438,7 @@ export class DiscordBot {
 
   private follow(message: Pick<DiscordMessage, 'id' | 'channelId' | 'url'>, name: string, id: string, requester: string, before: Partial<Tracked> = {}) {
     const item: Tracked = {
-      key: message.id, channel: message.channelId, url: message.url, name: clip(oneLine(name), 100), id, requester, seen: new Set(),
+      key: message.id, channel: message.channelId, url: message.url, name: before.thread ? name : threadName(name), id, requester, seen: new Set(),
       status: 'working', own: false, lost: false, asks: new Map(), sent: Date.now(), since: Date.now(), spoke: false, linked: false, heard: Date.now(), queue: [], waiting: [], aside: [], notes: [], from: 0, filed: false, ...before,
     }
     this.tracked.set(item.key, item)
@@ -453,7 +453,7 @@ export class DiscordBot {
     const title = clip(now.title.replace(/[\s[\]]+/g, ' ').trim(), 1500)
     const message = await channel.send({ content: now.page ? `[${title}](${now.page.url})` : this.format(title), flags: MessageFlags.SuppressEmbeds })
     // The thread starts at the point where a person is needed, not with everything said and made before.
-    await this.refresh(this.follow(message, title, id, this.owner.id, { since: undefined, linked: true, seen: new Set([...now.messages.slice(0, -1).map(message => message.id), ...keysOf(now.messages)]), from: Date.now() }))
+    await this.refresh(this.follow(message, now.title, id, this.owner.id, { since: undefined, linked: true, seen: new Set([...now.messages.slice(0, -1).map(message => message.id), ...keysOf(now.messages)]), from: Date.now() }))
   }
   /** Nothing is stored. The thread shows what was said, and the agent knows which conversation it belongs to. */
   private async recover(thread: ThreadChannel): Promise<Tracked | undefined> {
@@ -776,7 +776,7 @@ export class DiscordBot {
     try {
       await this.post(item.key, { content: `[${this.called(message.author)}](${message.url}) ${first ? 'also asked' : 'added'}:\n${text.replace(/^/gm, '> ')}`, ...quiet }, `relay:${message.id}`)
       if (!first) return
-      await (message.channel as TextChannel).threads.create({ name: clip(oneLine(text), 100), startMessage: message.id, autoArchiveDuration: 10_080 })
+      await (message.channel as TextChannel).threads.create({ name: threadName(text), startMessage: message.id, autoArchiveDuration: 10_080 })
       await this.post(message.id, { content: pointing(`https://discord.com/channels/${message.guildId}/${item.key}`), ...quiet }, `pointer:${message.id}`)
     } catch (error) { this.log('could not show where a reply went', error) }
   }

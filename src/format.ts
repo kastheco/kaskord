@@ -2,6 +2,22 @@ import type { Person } from './agent.ts'
 
 export const clip = (text: string, max: number) => text.length > max ? `${text.slice(0, max - 1)}…` : text
 export const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
+/** A short name for a thread: the first line that says something. Discord shows markdown in a name as it is, so none of it stays. */
+export function threadName(text: string, max = 50) {
+  const plain = (line: string) => oneLine(line
+    .replace(/^\s*(?:(?:#{1,6}|-#|>{1,3}|[-*+]|\d+\.)\s+)+/, '')
+    // An agent may have cut its title in the middle of a link.
+    .replace(/!?\[((?:\[[^\]]*\]|[^[\]])*)\]\((?:<[^>]*>?|[^)\s]*)\)?/g, '$1')
+    .replace(/<(https?:[^>\s]*)>/g, '$1')
+    .replace(/\*\*|~~|`/g, '')
+    .replace(/\|\|(.+?)\|\|/g, '$1')
+    .replace(/(?<![\p{L}\p{N}_*])(__|[*_])(?=\S)(.+?)(?<=\S)\1(?![\p{L}\p{N}_*])/gu, '$2')
+    .replace(/^\s*\[(?=[^\]]*$)/, ''))
+  const name = text.split('\n').filter(line => !/^\s*```\w*\s*$/.test(line)).map(plain).find(line => /[\p{L}\p{N}]/u.test(line)) ?? oneLine(text)
+  if (name.length <= max) return name
+  const cut = name.slice(0, max), space = cut.lastIndexOf(' ')
+  return `${(space > max / 2 ? cut.slice(0, space) : cut.slice(0, max - 1)).replace(/[\uD800-\uDBFF]$|[\s,.:;-]+$/, '')}…`
+}
 export function lasted(ms: number) {
   const seconds = Math.max(1, Math.round(ms / 1000)), minutes = Math.floor(seconds / 60)
   return minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : minutes ? `${minutes}m ${seconds % 60}s` : `${seconds}s`
