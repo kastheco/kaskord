@@ -70,6 +70,8 @@ export function toDiscord(people: () => Person[], links: Record<string, string>)
   const shapes = outside(/(```[\s\S]*?(?:```|$))/, part => part
     .replace(table, found => untable(found, link))
     .replace(/^ {0,3}(#{1,6}) +(.+?) *#*$/gm, (_, marks: string, title: string) => marks.length < 3 ? `${marks}# ${title}` : `**${title.replaceAll('**', '')}**`)
+    // A bold title that starts with a number reads as a list to discord, which puts a second gap under it.
+    .replace(/^( *\*\*\d+)\.(?= )/gm, '$1\\.')
     .replace(/^ {0,3}(?:-{3,}|\*{3,}|_{3,}) *$/gm, '')
     .replace(/^( *)[-*+] \[([ x])\] /gim, (_, space: string, done: string) => `${space}- ${done === ' ' ? '☐' : '☑'} `)
     .replace(/<br *\/?>/gi, '\n')
@@ -106,9 +108,12 @@ export function pieces(text: string, max = 1900): string[] {
     // Never cut an emoji in half.
     if (end < rest.length && /[\uD800-\uDBFF]/.test(rest[end - 1]!)) end--
     let piece = rest.slice(0, end)
+    const paragraph = rest.startsWith('\n\n', end)
     rest = rest.slice(end).trimStart()
     const fences = piece.match(/^```\w*/gm) ?? []
     if (rest && fences.length % 2) { piece += '\n```'; rest = `${fences.at(-1)}\n${rest}` }
+    // Discord shows no gap between two messages in a row, and drops an empty first line unless something is on it.
+    else if (rest && paragraph) rest = `_ _\n${rest}`
     result.push(piece)
   }
   return result

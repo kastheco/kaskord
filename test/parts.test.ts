@@ -14,6 +14,8 @@ it('cuts long messages without breaking code blocks or losing words', () => {
   expect(cut.join('\n').match(/const a = 1/g)).toHaveLength(400)
   expect(pieces('👀'.repeat(1500)).join('')).toBe('👀'.repeat(1500))
   expect(pieces('  ')).toEqual([])
+  expect(pieces('one two two\n\nthree four', 15)).toEqual(['one two two', '_ _\nthree four'])
+  expect(pieces('one two two\nthree four', 15)).toEqual(['one two two', 'three four'])
 })
 
 it.each([
@@ -40,6 +42,8 @@ it('knows after a restart which answers were given, also when they look differen
   expect(known(['a', 'mia: something else', 'b\n<@1>'])).toEqual(['0', '1'])
   expect(known(['a', '**c** APP-1'])).toEqual(['0', '1', '2'])
   expect(known(['edited since'])).toEqual(['0', '1'])
+  const long = [{ id: 'long', text: `${'a '.repeat(700)}\n\n${'b '.repeat(700)}`, thoughts: [] }, { id: 'new', text: 'new', thoughts: [] }]
+  expect([...caughtUp(long, ['b '.repeat(700)])]).toEqual(['long'])
 })
 
 const people = [{ id: '200000000000000002', name: 'ben', owner: false }, { id: '200000000000000003', name: 'zoë.k', owner: false }]
@@ -56,7 +60,8 @@ it('shows what discord has no form for in another way', () => {
   expect(show('| ticket | state | who |\n|---|---|---|\n| APP-1 | open | |\n| web#2 | merged | ana |')).toBe('- **[APP-1](https://l.example/APP-1)** · state: open\n- **[web#2](https://g.example/web/pull/2)** · state: merged · who: ana')
   expect(show('ask @ben, not @ana or me@ben.example. it ran at 2026-12-24T23:32:00Z.')).toBe('ask <@200000000000000002>, not @ana or me@ben.example. it ran at <t:1798155120:f>.')
   expect(show('thanks @zoë.k. and @ben.')).toBe('thanks <@200000000000000003>. and <@200000000000000002>.')
-  const code = '```md\n# title\n- [x] @ben\n| a | b |\n|---|---|\n```'
+  expect(show('**1. status**\n\nlive.\n\n### 2. results\n\n1. one\n2. **two**')).toBe('**1\\. status**\n\nlive.\n\n**2\\. results**\n\n1. one\n2. **two**')
+  const code = '```md\n**1. one**\n# title\n- [x] @ben\n| a | b |\n|---|---|\n```'
   expect(show(code)).toBe(code)
 })
 
