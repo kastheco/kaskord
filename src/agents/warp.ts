@@ -4,10 +4,12 @@ import { download, heading, inlined, isImage, isSigned, placed, Refusal, Request
 export const warpConfig = z.strictObject({
   /** The factory's id, from its web address. */
   factory: z.string().min(1),
-  /** The factory's own key. Used to read, and for everyone except the owner. */
+  /** The factory's own key. Used to read, and for everyone the owner's key isn't for. */
   key: z.string().min(1),
   /** The owner's personal key. Warp treats messages sent with it as the owner's own decisions. */
   owner_key: z.string().min(1).optional(),
+  /** People from the list whose word counts as the owner's, so what they write goes with the owner's key too. */
+  owner_key_for: z.array(z.string()).default([]),
   url: z.url().default('https://app.warp.dev/api/v1'),
 })
 
@@ -76,7 +78,8 @@ export class WarpAgent implements Agent {
   constructor(private readonly config: z.infer<typeof warpConfig>) {}
 
   private call(path: string, options: { body?: unknown; from?: Person } = {}) {
-    const key = options.from?.owner && this.config.owner_key ? this.config.owner_key : this.config.key
+    const { from } = options
+    const key = from && (from.owner || this.config.owner_key_for.includes(from.name)) && this.config.owner_key || this.config.key
     return request(`${this.config.url}${path}`, { method: options.body === undefined ? 'GET' : 'POST', headers: { authorization: `Bearer ${key}` }, ...(options.body === undefined ? {} : { body: options.body }) })
   }
   /** One request serves every thread that is read in the same round. */

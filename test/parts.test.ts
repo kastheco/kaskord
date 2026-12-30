@@ -94,6 +94,9 @@ it('explains what is wrong with a config', async () => {
   await wrong(`${good}    roles: { mia: "100000000000000004" }\n`, 'a role needs a name that nobody in people has')
   await wrong(good.replace('url: "https://x.example"', 'assistant: a'), 'bots.a.agent.langsmith.url')
   await wrong(good.replace(/agent: .*/, 'agent: {}'), 'needs exactly one of claude, langsmith, warp and custom')
+  const warp = (rest: string) => good.replace(/agent: .*/, `agent: { warp: { factory: f, key: k, ${rest} } }`)
+  await wrong(warp('owner_key: o, owner_key_for: [eve]'), 'owner_key_for needs an owner_key, and can only name someone from people')
+  await wrong(warp('owner_key_for: [mia]'), 'owner_key_for needs an owner_key')
   const place = async (rules: string) => (await readConfig(`${good.replace('["100000000000000002"]', `["100000000000000002", { id: "100000000000000005", ${rules} }]`)}    roles: { crew: "100000000000000004" }\n`, { T: 'x' }))[0]!.channels
   expect(await place('inside_threads: true, open_in: "100000000000000002", people: [crew]')).toEqual([
     { id: '100000000000000002', inside_threads: false, hear_bots: false, decide: false },

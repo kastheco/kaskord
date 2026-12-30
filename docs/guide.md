@@ -408,9 +408,12 @@ agent:
     factory: your-factory-id          # from the factory's web address
     key: ${WARP_FACTORY_KEY}
     owner_key: ${WARP_OWNER_KEY}      # optional
+    owner_key_for: [ben]              # optional
 ```
 
-**two keys.** warp treats what's sent with a personal key as that person's own decision. `owner_key` is the owner's, and it's only used for what the owner writes or clicks. everyone else goes through `key`, with their name on the message.
+**two keys.** warp treats what's sent with a personal key as that person's own decision, and what's sent with the factory's key as nobody's. `owner_key` is the owner's, and it's used for what the owner writes or clicks. everyone else goes through `key`, with their name on the message.
+
+**people who can decide for the owner.** a factory may turn down an ok that came through `key`. name someone in `owner_key_for`, and what they write or click goes with the owner's key too. warp then shows the owner as the sender, and the message still ends with their own name. only people from `people` can be named, not roles.
 
 **what it costs.** each message wakes the factory, and warp charges for that. what one person writes within five seconds goes as one message.
 

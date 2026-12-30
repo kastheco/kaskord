@@ -41,6 +41,7 @@ const botSchema = z.strictObject({
   .refine(bot => Object.keys(bot.roles).every(name => !(name in bot.people)), { error: 'a role needs a name that nobody in people has', path: ['roles'] })
   .refine(bot => bot.channels.every(place => place.people?.every(name => name in bot.people || name in bot.roles) ?? true), { error: 'a channel can only name someone from people or roles', path: ['channels'] })
   .refine(bot => bot.channels.every(place => !place.open_in || bot.channels.some(other => other.id === place.open_in && !other.open_in)), { error: 'open_in has to be another of its channels, and one that keeps its own threads', path: ['channels'] })
+  .refine(({ agent: { warp }, people }) => !warp?.owner_key_for.length || (warp.owner_key && warp.owner_key_for.every(name => name in people)), { error: 'owner_key_for needs an owner_key, and can only name someone from people', path: ['agent', 'warp', 'owner_key_for'] })
 const configSchema = z.strictObject({ decide: decideConfig.optional(), bots: z.record(z.string().regex(/^[a-z0-9_-]{1,32}$/, 'use a-z, 0-9, _ and -'), botSchema) })
   .refine(config => config.decide || !Object.values(config.bots).some(bot => bot.channels.some(place => place.decide || place.untagged)), { error: 'a channel uses decide or untagged, so the model and its key have to be here, next to bots', path: ['decide'] })
 

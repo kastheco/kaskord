@@ -7,6 +7,7 @@ import { attach, channel, FakeDiscord, guild, me, pdf, png, until, helpers, role
 
 const mia = { id: '200000000000000001', username: 'mia', global_name: 'mia', discriminator: '0', avatar: null }
 const ben = { ...mia, id: '200000000000000002', username: 'ben', global_name: 'ben' }
+const ana = { ...mia, id: '200000000000000077', username: 'ana', global_name: 'ana' }
 type Any = Record<string, any>
 /** A factory with one task, answering in the shapes of warp's published api. */
 class FakeWarp {
@@ -80,10 +81,10 @@ bots:
   builder:
     token: x
     channels: ${channels}
-    people: { mia: "${mia.id}", ben: "${ben.id}" }
+    people: { mia: "${mia.id}", ben: "${ben.id}", ana: "${ana.id}" }
     owner: mia
     links: { 'APP-\\d+': 'https://linear.app/acme/issue/$&', '(web)#(\\d+)': 'https://github.com/acme/$1/pull/$2' }
-    agent: { warp: { factory: f1, key: factory-key, owner_key: mia-key, url: "http://127.0.0.1:${(warp.server.address() as AddressInfo).port}" } }
+    agent: { warp: { factory: f1, key: factory-key, owner_key: mia-key, owner_key_for: [ana], url: "http://127.0.0.1:${(warp.server.address() as AddressInfo).port}" } }
 ${more}
 `, {}))[0]!
   // The real pace is 10 and 15 seconds. The behaviour is the same.
@@ -228,12 +229,15 @@ it('asks an open question in its own words, and pings', async () => {
   await until('the answer', () => warp.posts[1]?.body.message.startsWith('the one on offers'))
 })
 
-it("uses the owner's key only for what the owner wrote", async () => {
+it("uses the owner's key only for the owner and whoever may decide for them", async () => {
   const thread = await begin()
   discord.say(ben, thread, 'also the footer')
   discord.say(mia, thread, 'and the header')
   await until('both follow-ups', () => warp.posts.length === 3)
-  expect(warp.posts.map(post => [post.path, post.key])).toEqual([['/factory/f1/runs', 'mia-key'], ['/agent/runs/run-1/followups', 'factory-key'], ['/agent/runs/run-1/followups', 'mia-key']])
+  discord.say(ana, thread, 'ship it')
+  await until('the last one', () => warp.posts.length === 4)
+  expect(warp.posts.map(post => [post.path, post.key])).toEqual([['/factory/f1/runs', 'mia-key'], ['/agent/runs/run-1/followups', 'factory-key'], ['/agent/runs/run-1/followups', 'mia-key'], ['/agent/runs/run-1/followups', 'mia-key']])
+  expect(warp.posts[3]!.body.message).toMatch(/^ship it\n\n— ana, in discord: /)
 })
 
 it('shows names instead of numbers, and what a reply is about', async () => {
